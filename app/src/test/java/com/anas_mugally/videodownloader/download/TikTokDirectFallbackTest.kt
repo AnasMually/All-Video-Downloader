@@ -117,4 +117,58 @@ class TikTokDirectFallbackTest {
         assertEquals("mp3", pickedAudio?.extension)
         assertTrue(pickedAudio?.isAudioOnly == true)
     }
+
+    @Test
+    fun selectsPrimeCdnWithCookieAndRefererWhenSessionCookiesPresent() {
+        val payload = JSONObject().put(
+            "__DEFAULT_SCOPE__",
+            JSONObject().put(
+                "webapp.video-detail",
+                JSONObject().put(
+                    "itemInfo",
+                    JSONObject().put(
+                        "itemStruct",
+                        JSONObject().put(
+                            "video",
+                            JSONObject()
+                                .put("width", 720)
+                                .put("height", 1280)
+                                .put(
+                                    "bitrateInfo",
+                                    JSONArray().put(
+                                        JSONObject()
+                                            .put("Bitrate", 1_400_000L)
+                                            .put("CodecType", "h264")
+                                            .put(
+                                                "PlayAddr",
+                                                JSONObject()
+                                                    .put("Width", 720)
+                                                    .put("Height", 1280)
+                                                    .put("DataSize", 556_517L)
+                                                    .put(
+                                                        "UrlList",
+                                                        JSONArray()
+                                                            .put("https://v16-webapp-prime.tiktok.com/v?tk=tt_chain_token")
+                                                            .put("https://www.tiktok.com/aweme/v1/play/?video_id=h264_720"),
+                                                    ),
+                                            ),
+                                    ),
+                                ),
+                        ),
+                    ),
+                ),
+            ),
+        )
+        val html = """<html><body><script id="__UNIVERSAL_DATA_FOR_REHYDRATION__" type="application/json">$payload</script></body></html>"""
+
+        val picked = TikTokDirectFallback.selectStreamFromHtml(
+            html = html,
+            preferredHeight = 720,
+            preferAudio = false,
+            cookies = mapOf("tt_chain_token" to "tok123"),
+        )
+        assertEquals("https://v16-webapp-prime.tiktok.com/v?tk=tt_chain_token", picked?.url)
+        assertEquals("https://www.tiktok.com/", picked?.headers?.get("Referer"))
+        assertEquals("tt_chain_token=tok123", picked?.headers?.get("Cookie"))
+    }
 }

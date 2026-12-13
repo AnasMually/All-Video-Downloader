@@ -12,6 +12,7 @@ import android.os.PowerManager
 import android.util.Log
 import androidx.annotation.RequiresApi
 import com.anas_mugally.videodownloader.VideoDownloaderApp
+import com.anas_mugally.videodownloader.data.ApiException
 import com.anas_mugally.videodownloader.data.AppRepository
 import com.anas_mugally.videodownloader.data.MediaStream
 import com.anas_mugally.videodownloader.data.ResolvedDownload
@@ -23,8 +24,10 @@ import com.anas_mugally.videodownloader.domain.DownloadStatus
 import com.anas_mugally.videodownloader.domain.DownloadTask
 import java.io.File
 import java.io.FileOutputStream
+import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.LinkedHashMap
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
@@ -42,6 +45,29 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+
+internal data class ExpectedTransferSizes(
+    val serverTotalBytes: Long?,
+    val displayTotalBytes: Long?,
+)
+
+internal fun resolveExpectedBytes(
+    responseCode: Int,
+    contentLength: Long?,
+    existingBytes: Long,
+    apiDeclaredSize: Long?,
+): ExpectedTransferSizes {
+    val validContentLength = contentLength?.takeIf { it > 0L }
+    val serverTotal = when {
+        responseCode == HttpURLConnection.HTTP_PARTIAL && validContentLength != null -> existingBytes + validContentLength
+        responseCode == HttpURLConnection.HTTP_OK && validContentLength != null -> validContentLength
+        else -> null
+    }
+    return ExpectedTransferSizes(
+        serverTotalBytes = serverTotal,
+        displayTotalBytes = serverTotal ?: apiDeclaredSize?.takeIf { it > 0L },
+    )
+}
 
 class DownloadService : Service() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -320,20 +346,106 @@ class DownloadService : Service() {
                 val resolved = api.resolve(task.sourceUrl, task.formatId)
                 return createFinalMedia(task, resolved, directory)
             } catch (error: Throwable) {
-                if (error is CancellationException || requestedStops.containsKey(task.id)) throw error
-                // Media/container validation failures are deterministic for the same
-                // payload. Retrying the complete transfer only downloads the same
-                // broken bytes again while progress is already near processing.
-                if (error is InvalidDownloadedMediaException) throw error
+                if (error is CancellationException || error is MediaProcessingStoppedException || requestedStops.containsKey(task.id)) {
+                    throw error
+                }
                 if (attempt == 0) {
                     firstError = error
+                    if (shouldAttemptServerFallback(error)) {
+                        cleanDirectoryForFallback(directory)
+                        val serverResult = runCatching {
+                            downloadViaServerFallback(task, directory)
+                        }
+                        serverResult.onSuccess { return it }
+                        serverResult.onFailure { fallbackError ->
+                            if (fallbackError is CancellationException ||
+                                fallbackError is MediaProcessingStoppedException ||
+                                requestedStops.containsKey(task.id)
+                            ) {
+                                throw fallbackError
+                            }
+                        }
+                    }
+                    // Deterministic media validation errors without server fallback shouldn't loop needlessly.
+                    if (error is InvalidDownloadedMediaException) throw error
                     delay(500)
                 } else {
-                    throw error
+                    throw firstError ?: error
                 }
             }
         }
         throw firstError ?: IllegalStateException("Unable to resolve download")
+    }
+
+    private fun shouldAttemptServerFallback(error: Throwable): Boolean {
+        if (error is ApiException) {
+            return error.code !in NON_RECOVERABLE_API_ERRORS
+        }
+        return true
+    }
+
+    private fun cleanDirectoryForFallback(directory: File) {
+        directory.listFiles()?.forEach { entry ->
+            if (entry.isDirectory) entry.deleteRecursively() else entry.delete()
+        }
+    }
+
+    private suspend fun downloadViaServerFallback(task: DownloadTask, directory: File): File {
+        throwIfStopRequested(task.id)
+        updateProgress(task.id, 1, speedBytesPerSecond = 0L, etaSeconds = 0L)
+        val started = api.startServerDownload(
+            sourceUrl = task.sourceUrl,
+            downloadId = task.formatId,
+            title = task.title,
+        )
+        var latestJob = started
+        val deadlineMs = System.currentTimeMillis() + SERVER_FALLBACK_TIMEOUT_MS
+        while (System.currentTimeMillis() < deadlineMs) {
+            throwIfStopRequested(task.id)
+            if (latestJob.status == "ready") break
+            if (latestJob.status == "failed") {
+                throw ApiException(latestJob.error ?: "server_download_failed")
+            }
+            val mappedProgress = ((latestJob.progress * 45) / 100).coerceIn(1, 45)
+            updateProgress(task.id, mappedProgress, speedBytesPerSecond = 0L, etaSeconds = 0L)
+            delay(SERVER_FALLBACK_POLL_MS)
+            latestJob = api.pollServerDownload(started.jobId, started.token)
+        }
+
+        if (latestJob.status != "ready") {
+            if (latestJob.status == "failed") {
+                throw ApiException(latestJob.error ?: "server_download_failed")
+            }
+            error("Server fallback download timed out")
+        }
+
+        val downloadUrl = latestJob.downloadUrl ?: error("Server fallback missing download URL")
+        val ext = latestJob.extension
+            ?.lowercase()
+            ?.filter(Char::isLetterOrDigit)
+            ?.ifBlank { null }
+            ?: if (task.kind == DownloadKind.AUDIO) "m4a" else "mp4"
+        val fallbackStream = MediaStream(
+            url = downloadUrl,
+            headers = api.serverApiHeaders(),
+            extension = ext,
+            fileSize = latestJob.fileSize,
+            protocol = "https",
+        )
+        val stagedFile = File(directory, "server-fallback.$ext")
+        val partialFile = File(directory, "server-fallback.$ext.part")
+        val downloaded = downloadStreamSingle(
+            task = task,
+            stream = fallbackStream,
+            finalFile = stagedFile,
+            partial = partialFile,
+            progressStart = 45,
+            progressEnd = 98,
+        )
+        val output = File(directory, DownloadFormatTools.outputFileName(task, ext))
+        moveFile(downloaded, output)
+        updateProgress(task.id, 99, speedBytesPerSecond = 0L, etaSeconds = 0L)
+        return output
     }
 
     private suspend fun createFinalMedia(
@@ -486,16 +598,19 @@ class DownloadService : Service() {
         progressStart: Int,
         progressEnd: Int,
         preferAudio: Boolean,
+        allowFallback: Boolean = true,
     ): File {
         return try {
             downloadStream(task, stream, directory, outputStem, progressStart, progressEnd)
-        } catch (error: HttpStatusException) {
-            val isAuthBlocked = error.code == HttpURLConnection.HTTP_FORBIDDEN ||
-                error.code == HttpURLConnection.HTTP_UNAUTHORIZED
-            if (!isAuthBlocked ||
-                !TikTokDirectFallback.isTikTokUrl(task.sourceUrl) ||
-                stream.url.contains("/aweme/v1/play/")
+        } catch (error: Throwable) {
+            if (error is CancellationException ||
+                error is MediaProcessingStoppedException ||
+                requestedStops.containsKey(task.id)
             ) {
+                throw error
+            }
+            val eligibleFailure = error is HttpStatusException || error is IOException
+            if (!allowFallback || !eligibleFailure || !TikTokDirectFallback.isTikTokUrl(task.sourceUrl)) {
                 throw error
             }
             directory.listFiles()
@@ -582,10 +697,11 @@ class DownloadService : Service() {
         if (rangeSupport != null && rangeSupport.totalBytes >= MIN_PARALLEL_DOWNLOAD_BYTES) {
             val segments = parallelSegmentCount(rangeSupport.totalBytes)
             if (segments > 1) {
+                val directStream = stream.copy(url = rangeSupport.resolvedUrl)
                 return try {
                     downloadStreamParallel(
                         task = task,
-                        stream = stream,
+                        stream = directStream,
                         directory = directory,
                         outputStem = outputStem,
                         extension = extension,
@@ -595,11 +711,23 @@ class DownloadService : Service() {
                         progressStart = progressStart,
                         progressEnd = progressEnd,
                     )
-                } catch (error: RangeDownloadUnsupportedException) {
+                } catch (error: Throwable) {
+                    if (error is CancellationException ||
+                        error is MediaProcessingStoppedException ||
+                        requestedStops.containsKey(task.id)
+                    ) {
+                        throw error
+                    }
+                    if (error !is RangeDownloadUnsupportedException &&
+                        error !is HttpStatusException &&
+                        error !is IOException
+                    ) {
+                        throw error
+                    }
                     deleteSegmentParts(directory, outputStem, extension)
                     downloadStreamSingle(
                         task = task,
-                        stream = stream,
+                        stream = directStream,
                         finalFile = finalFile,
                         partial = File(directory, "$outputStem.$extension.part"),
                         progressStart = progressStart,
@@ -632,39 +760,44 @@ class DownloadService : Service() {
             stream = stream,
             rangeStart = existing.takeIf { it > 0L },
         )
-        registerConnection(connection)
-        var code = connection.responseCode
 
-        if (existing > 0L && code == HttpURLConnection.HTTP_OK) {
-            unregisterConnection(connection)
-            connection.disconnect()
-            partial.delete()
-            existing = 0L
-            connection = openStreamConnection(stream = stream)
-            registerConnection(connection)
-            code = connection.responseCode
-        }
-
-        if (code !in listOf(HttpURLConnection.HTTP_OK, HttpURLConnection.HTTP_PARTIAL)) {
-            unregisterConnection(connection)
-            connection.disconnect()
-            throw HttpStatusException(code, "HTTP $code while downloading media")
-        }
-
-        val contentLength = connection.contentLengthLong.takeIf { it > 0L }
-        val total = when {
-            code == HttpURLConnection.HTTP_PARTIAL && contentLength != null -> existing + contentLength
-            stream.fileSize != null -> stream.fileSize
-            else -> contentLength
-        }
-        val append = code == HttpURLConnection.HTTP_PARTIAL && existing > 0L
-        var downloaded = if (append) existing else 0L
-        var lastBytes = downloaded
-        var lastAt = System.currentTimeMillis()
-        var lastUiAt = 0L
-        var smoothedSpeed = 0L
-
+        var code: Int
         try {
+            code = connection.responseCode
+            if (existing > 0L && code == HttpURLConnection.HTTP_OK) {
+                unregisterConnection(connection)
+                connection.disconnect()
+                partial.delete()
+                existing = 0L
+                connection = openStreamConnection(stream = stream)
+                code = connection.responseCode
+            }
+
+            if (code !in listOf(HttpURLConnection.HTTP_OK, HttpURLConnection.HTTP_PARTIAL)) {
+                throw HttpStatusException(code, "HTTP $code while downloading media")
+            }
+
+            val contentType = connection.contentType?.lowercase().orEmpty()
+            if (contentType.startsWith("text/html") || contentType.startsWith("application/xhtml")) {
+                throw HttpStatusException(HttpURLConnection.HTTP_FORBIDDEN, "Unexpected HTML response instead of media")
+            }
+
+            val contentLength = connection.contentLengthLong.takeIf { it > 0L }
+            val expectedSizes = resolveExpectedBytes(
+                responseCode = code,
+                contentLength = contentLength,
+                existingBytes = existing,
+                apiDeclaredSize = stream.fileSize,
+            )
+            val serverTotal = expectedSizes.serverTotalBytes
+            val total = expectedSizes.displayTotalBytes
+            val append = code == HttpURLConnection.HTTP_PARTIAL && existing > 0L
+            var downloaded = if (append) existing else 0L
+            var lastBytes = downloaded
+            var lastAt = System.currentTimeMillis()
+            var lastUiAt = 0L
+            var smoothedSpeed = 0L
+
             connection.inputStream.buffered(NETWORK_BUFFER_BYTES).use { input ->
                 FileOutputStream(partial, append).buffered(NETWORK_BUFFER_BYTES).use { output ->
                     val buffer = ByteArray(NETWORK_BUFFER_BYTES)
@@ -695,24 +828,26 @@ class DownloadService : Service() {
                     output.flush()
                 }
             }
+
+            throwIfStopRequested(task.id)
+            if (serverTotal != null && partial.length() < serverTotal) {
+                error("Media download ended before all bytes were received")
+            }
         } finally {
             unregisterConnection(connection)
             connection.disconnect()
         }
 
-        throwIfStopRequested(task.id)
-        if (total != null && partial.length() < total) {
-            error("Media download ended before all bytes were received")
-        }
         if (!partial.renameTo(finalFile)) {
             partial.copyTo(finalFile, overwrite = true)
             partial.delete()
         }
+        val finalSize = finalFile.length()
         updateProgress(
             task.id,
             progressEnd,
-            finalFile.length(),
-            total ?: finalFile.length(),
+            finalSize,
+            finalSize,
             0L,
             0L,
         )
@@ -839,7 +974,6 @@ class DownloadService : Service() {
             rangeStart = requestStart,
             rangeEnd = segment.end,
         )
-        registerConnection(connection)
 
         try {
             val code = connection.responseCode
@@ -848,6 +982,10 @@ class DownloadService : Service() {
             }
             if (code != HttpURLConnection.HTTP_PARTIAL) {
                 throw HttpStatusException(code, "HTTP $code while downloading media segment")
+            }
+            val contentType = connection.contentType?.lowercase().orEmpty()
+            if (contentType.startsWith("text/html") || contentType.startsWith("application/xhtml")) {
+                throw HttpStatusException(HttpURLConnection.HTTP_FORBIDDEN, "Unexpected HTML response instead of media")
             }
 
             var remaining = expectedLength - existing
@@ -877,12 +1015,16 @@ class DownloadService : Service() {
 
     private fun probeRangeSupport(stream: MediaStream): RangeSupport? {
         val connection = openStreamConnection(stream, rangeStart = 0L, rangeEnd = 0L)
-        registerConnection(connection)
         return try {
             if (connection.responseCode != HttpURLConnection.HTTP_PARTIAL) return null
+            val contentType = connection.contentType?.lowercase().orEmpty()
+            if (contentType.startsWith("text/html") || contentType.startsWith("application/xhtml")) return null
             val contentRange = connection.getHeaderField("Content-Range") ?: return null
             val total = contentRange.substringAfterLast('/').trim().toLongOrNull() ?: return null
             if (total <= 1L) return null
+            val resolvedUrl = connection.url?.toString()
+                ?.takeIf { it.startsWith("https://") || it.startsWith("http://") }
+                ?: stream.url
 
             runCatching {
                 connection.inputStream.use { input ->
@@ -890,7 +1032,7 @@ class DownloadService : Service() {
                     input.read(probe)
                 }
             }
-            RangeSupport(total)
+            RangeSupport(totalBytes = total, resolvedUrl = resolvedUrl)
         } catch (_: Throwable) {
             null
         } finally {
@@ -904,28 +1046,103 @@ class DownloadService : Service() {
         rangeStart: Long? = null,
         rangeEnd: Long? = null,
     ): HttpURLConnection {
-        return (URL(stream.url).openConnection() as HttpURLConnection).apply {
-            instanceFollowRedirects = true
-            connectTimeout = 20_000
-            readTimeout = 45_000
-            useCaches = false
-            setRequestProperty("Accept-Encoding", "identity")
-            setRequestProperty("Connection", "Keep-Alive")
-            stream.headers.forEach { (name, value) ->
-                if (name.isBlank() || value.isBlank()) return@forEach
-                if (
-                    name.equals("Host", true) ||
-                    name.equals("Content-Length", true) ||
-                    name.equals("Range", true) ||
-                    name.equals("Accept-Encoding", true)
-                ) {
-                    return@forEach
+        val cookies = LinkedHashMap<String, String>()
+        stream.headers.entries
+            .firstOrNull { it.key.equals("Cookie", ignoreCase = true) }
+            ?.value
+            ?.split(';')
+            ?.forEach { part ->
+                val trimmed = part.trim()
+                val eq = trimmed.indexOf('=')
+                if (eq > 0) {
+                    val k = trimmed.substring(0, eq).trim()
+                    val v = trimmed.substring(eq + 1).trim()
+                    if (k.isNotEmpty()) cookies[k] = v
                 }
-                setRequestProperty(name, value)
             }
-            if (rangeStart != null) {
-                val suffix = rangeEnd?.let { "-$it" } ?: "-"
-                setRequestProperty("Range", "bytes=$rangeStart$suffix")
+        var currentUrl = stream.url.trim()
+        val rangeValue = rangeStart?.let { start ->
+            val suffix = rangeEnd?.let { "-$it" } ?: "-"
+            "bytes=$start$suffix"
+        }
+
+        repeat(MAX_STREAM_REDIRECTS + 1) {
+            val connection = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
+                instanceFollowRedirects = false
+                connectTimeout = 20_000
+                readTimeout = 45_000
+                useCaches = false
+                setRequestProperty("Accept-Encoding", "identity")
+                setRequestProperty("Connection", "Keep-Alive")
+                stream.headers.forEach { (name, value) ->
+                    if (name.isBlank() || value.isBlank()) return@forEach
+                    if (
+                        name.equals("Host", true) ||
+                        name.equals("Content-Length", true) ||
+                        name.equals("Range", true) ||
+                        name.equals("Accept-Encoding", true) ||
+                        name.equals("Cookie", true)
+                    ) {
+                        return@forEach
+                    }
+                    setRequestProperty(name, value)
+                }
+                if (cookies.isNotEmpty()) {
+                    val mergedCookies = cookies.entries.joinToString("; ") { "${it.key}=${it.value}" }
+                    setRequestProperty("Cookie", mergedCookies)
+                }
+                if (rangeValue != null) {
+                    setRequestProperty("Range", rangeValue)
+                }
+            }
+
+            registerConnection(connection)
+            val redirectTarget = try {
+                val code = connection.responseCode
+                collectCookies(connection, cookies)
+                if (code in 300..399) {
+                    val location = connection.getHeaderField("Location")?.trim()?.takeIf(String::isNotEmpty)
+                        ?: throw HttpStatusException(code, "Redirect missing Location header")
+                    val resolved = URL(URL(currentUrl), location)
+                    if (resolved.protocol.equals("http", ignoreCase = true) &&
+                        URL(currentUrl).protocol.equals("https", ignoreCase = true)
+                    ) {
+                        URL("https", resolved.host, resolved.port, resolved.file).toString()
+                    } else {
+                        resolved.toString()
+                    }
+                } else {
+                    null
+                }
+            } catch (error: Throwable) {
+                unregisterConnection(connection)
+                connection.disconnect()
+                throw error
+            }
+
+            if (redirectTarget == null) {
+                return connection
+            }
+            unregisterConnection(connection)
+            connection.disconnect()
+            currentUrl = redirectTarget
+        }
+
+        throw IOException("Too many redirects while downloading media")
+    }
+
+    private fun collectCookies(connection: HttpURLConnection, jar: MutableMap<String, String>) {
+        val headerFields = connection.headerFields ?: return
+        for ((name, values) in headerFields) {
+            if (!name.equals("Set-Cookie", ignoreCase = true) || values == null) continue
+            for (rawCookie in values) {
+                val pair = rawCookie.substringBefore(';').trim()
+                val eqIndex = pair.indexOf('=')
+                if (eqIndex > 0) {
+                    val key = pair.substring(0, eqIndex).trim()
+                    val value = pair.substring(eqIndex + 1).trim()
+                    if (key.isNotEmpty()) jar[key] = value
+                }
             }
         }
     }
@@ -1108,7 +1325,7 @@ class DownloadService : Service() {
         }
     }
 
-    private data class RangeSupport(val totalBytes: Long)
+    private data class RangeSupport(val totalBytes: Long, val resolvedUrl: String)
 
     private data class Segment(
         val index: Int,
@@ -1145,5 +1362,16 @@ class DownloadService : Service() {
         private const val MIN_SEGMENT_BYTES = 512L * 1024L
         private const val MIN_PARALLEL_DOWNLOAD_BYTES = 768L * 1024L
         private const val NETWORK_BUFFER_BYTES = 512 * 1024
+        private const val MAX_STREAM_REDIRECTS = 8
+        private const val SERVER_FALLBACK_POLL_MS = 900L
+        private const val SERVER_FALLBACK_TIMEOUT_MS = 10L * 60L * 1_000L
+        private val NON_RECOVERABLE_API_ERRORS = setOf(
+            "unsupported_platform",
+            "private_or_login_required",
+            "video_unavailable",
+            "video_too_long",
+            "invalid_url",
+            "file_too_large",
+        )
     }
 }

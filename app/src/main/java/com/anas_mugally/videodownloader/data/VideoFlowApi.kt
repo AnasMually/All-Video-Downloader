@@ -10,6 +10,7 @@ import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.net.HttpURLConnection
 import java.net.URL
+import java.net.URLEncoder
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -87,6 +88,18 @@ data class ResolvedSubtitle(
     val extension: String,
     val automatic: Boolean,
     val stream: MediaStream,
+)
+
+data class ServerDownloadJob(
+    val jobId: String,
+    val token: String,
+    val status: String,
+    val stage: String,
+    val progress: Int,
+    val downloadUrl: String?,
+    val fileSize: Long?,
+    val extension: String?,
+    val error: String?,
 )
 
 class ApiException(val code: String) : IllegalStateException(code)
@@ -243,6 +256,67 @@ class VideoFlowApi {
             extension = item.optString("ext", stream.extension.ifBlank { "vtt" }),
             automatic = item.optBoolean("automatic", false),
             stream = stream,
+        )
+    }
+
+    suspend fun startServerDownload(
+        sourceUrl: String,
+        downloadId: String,
+        title: String? = null,
+    ): ServerDownloadJob = withContext(Dispatchers.IO) {
+        val encoded = downloadId.split("@@", limit = 2)
+        val actualDownloadId = encoded.first()
+        val actualAudioTrackId = encoded.getOrNull(1)?.takeIf(String::isNotBlank)
+        val body = JSONObject()
+            .put("url", sourceUrl)
+            .put("download_id", actualDownloadId)
+        if (actualAudioTrackId != null) body.put("audio_track_id", actualAudioTrackId)
+        if (!title.isNullOrBlank()) body.put("title", title)
+        val root = requestJson("web-download.php", body = body)
+        parseServerDownloadJob(root)
+    }
+
+    suspend fun pollServerDownload(jobId: String, token: String): ServerDownloadJob = withContext(Dispatchers.IO) {
+        val query = "web-download.php?action=status" +
+            "&job=${URLEncoder.encode(jobId, Charsets.UTF_8.name())}" +
+            "&token=${URLEncoder.encode(token, Charsets.UTF_8.name())}"
+        val root = requestJson(query, method = "GET")
+        parseServerDownloadJob(root, jobIdFallback = jobId, tokenFallback = token)
+    }
+
+    fun serverApiHeaders(): Map<String, String> =
+        if (BuildConfig.VIDEOFLOW_API_KEY.isNotBlank()) {
+            mapOf("X-API-Key" to BuildConfig.VIDEOFLOW_API_KEY)
+        } else {
+            emptyMap()
+        }
+
+    internal fun parseServerDownloadJob(
+        root: JSONObject,
+        jobIdFallback: String = "",
+        tokenFallback: String = "",
+        baseUrl: String = BuildConfig.VIDEOFLOW_API_BASE_URL,
+    ): ServerDownloadJob {
+        val jobId = root.optString("job_id").ifBlank { jobIdFallback }
+        val token = root.optString("token").ifBlank { tokenFallback }
+        val status = root.optString("status", "queued")
+        val downloadUrl = if (status == "ready" && jobId.isNotBlank() && token.isNotBlank()) {
+            "${baseUrl.trimEnd('/')}/web-download.php?action=file" +
+                "&job=${URLEncoder.encode(jobId, Charsets.UTF_8.name())}" +
+                "&token=${URLEncoder.encode(token, Charsets.UTF_8.name())}"
+        } else {
+            null
+        }
+        return ServerDownloadJob(
+            jobId = jobId,
+            token = token,
+            status = status,
+            stage = root.optString("stage", status),
+            progress = root.optInt("progress", 0).coerceIn(0, 100),
+            downloadUrl = downloadUrl,
+            fileSize = root.optLong("filesize", -1L).takeIf { it > 0L },
+            extension = root.optString("ext").takeIf(String::isNotBlank),
+            error = root.optString("error").takeIf(String::isNotBlank),
         )
     }
 

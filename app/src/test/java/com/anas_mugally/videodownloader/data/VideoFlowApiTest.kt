@@ -97,4 +97,42 @@ class VideoFlowApiTest {
         assertFalse(progressive.requiresMerge)
         assertEquals(1_200_000L, progressive.fileSize)
     }
+
+    @Test
+    fun parseServerDownloadJobBuildsDownloadUrlOnlyWhenReady() {
+        val api = VideoFlowApi()
+
+        val merging = api.parseServerDownloadJob(
+            root = JSONObject()
+                .put("job_id", "0123456789abcdef0123456789abcdef")
+                .put("token", "fedcba9876543210fedcba9876543210")
+                .put("status", "merging")
+                .put("stage", "merging")
+                .put("progress", 88),
+            baseUrl = "https://example.com/VideoDownloader/api/v1/",
+        )
+        assertEquals("merging", merging.status)
+        assertEquals(88, merging.progress)
+        assertNull(merging.downloadUrl)
+
+        val ready = api.parseServerDownloadJob(
+            root = JSONObject()
+                .put("job_id", "0123456789abcdef0123456789abcdef")
+                .put("token", "fedcba9876543210fedcba9876543210")
+                .put("status", "ready")
+                .put("stage", "ready")
+                .put("progress", 100)
+                .put("filesize", 1_900_000L)
+                .put("ext", "mp4"),
+            baseUrl = "https://example.com/VideoDownloader/api/v1/",
+        )
+        assertEquals("ready", ready.status)
+        assertEquals(100, ready.progress)
+        assertEquals(1_900_000L, ready.fileSize)
+        assertEquals("mp4", ready.extension)
+        assertEquals(
+            "https://example.com/VideoDownloader/api/v1/web-download.php?action=file&job=0123456789abcdef0123456789abcdef&token=fedcba9876543210fedcba9876543210",
+            ready.downloadUrl,
+        )
+    }
 }

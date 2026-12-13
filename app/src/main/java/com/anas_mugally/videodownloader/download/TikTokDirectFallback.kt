@@ -45,6 +45,7 @@ object TikTokDirectFallback {
         preferredHeight: Int?,
         preferAudio: Boolean,
         userAgent: String = DEFAULT_USER_AGENT,
+        cookies: Map<String, String> = emptyMap(),
     ): MediaStream? {
         val root = parseUniversalDataJson(html) ?: return null
         val item = root.optJSONObject("__DEFAULT_SCOPE__")
@@ -53,7 +54,13 @@ object TikTokDirectFallback {
             ?.optJSONObject("itemStruct")
             ?: return null
 
-        val headers = mapOf("User-Agent" to userAgent)
+        val headers = buildMap {
+            put("User-Agent", userAgent)
+            if (cookies.isNotEmpty()) {
+                put("Referer", "https://www.tiktok.com/")
+                put("Cookie", cookies.entries.joinToString("; ") { "${it.key}=${it.value}" })
+            }
+        }
 
         if (preferAudio) {
             val musicUrl = item.optJSONObject("music")
@@ -86,17 +93,22 @@ object TikTokDirectFallback {
             val playAddr = entry.optJSONObject("PlayAddr") ?: continue
             val urlList = playAddr.optJSONArray("UrlList") ?: continue
 
-            var playUrl: String? = null
+            var primeUrl: String? = null
+            var playRedirectUrl: String? = null
             for (uIndex in 0 until urlList.length()) {
                 val candidate = urlList.optString(uIndex).trim()
-                if ((candidate.startsWith("https://") || candidate.startsWith("http://")) &&
-                    candidate.contains("/aweme/v1/play/")
-                ) {
-                    playUrl = candidate
-                    break
+                if (!candidate.startsWith("https://") && !candidate.startsWith("http://")) continue
+                if (candidate.contains("/aweme/v1/play/")) {
+                    if (playRedirectUrl == null) playRedirectUrl = candidate
+                } else {
+                    if (primeUrl == null) primeUrl = candidate
                 }
             }
-            if (playUrl == null) continue
+            val playUrl = if (cookies.isNotEmpty()) {
+                primeUrl ?: playRedirectUrl
+            } else {
+                playRedirectUrl
+            } ?: continue
 
             val width = playAddr.optInt("Width", 0).takeIf { it > 0 } ?: fallbackWidth
             val height = playAddr.optInt("Height", 0).takeIf { it > 0 } ?: fallbackHeight
@@ -183,7 +195,7 @@ object TikTokDirectFallback {
                     connection.inputStream
                 }
                 val html = stream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-                return@withContext selectStreamFromHtml(html, preferredHeight, preferAudio)
+                return@withContext selectStreamFromHtml(html, preferredHeight, preferAudio, cookies = cookies)
             } finally {
                 connection.disconnect()
             }
