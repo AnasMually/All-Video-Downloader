@@ -41,16 +41,20 @@ data class MediaStream(
     val fragmentBaseUrl: String? = null,
     val fragments: List<MediaFragment> = emptyList(),
 ) {
+    val isHeAac: Boolean
+        get() {
+            val normalizedAudioCodec = audioCodec?.lowercase().orEmpty()
+            return normalizedAudioCodec.contains("mp4a.40.5") ||
+                normalizedAudioCodec.contains("mp4a.40.29")
+        }
+
+    val hasVideo: Boolean
+        get() = !videoCodec.isNullOrBlank() && !videoCodec.equals("none", ignoreCase = true)
+
     val isAdaptiveManifest: Boolean
         get() {
             val normalizedProtocol = protocol.lowercase()
-            val normalizedAudioCodec = audioCodec?.lowercase().orEmpty()
-            val needsHeAacNormalization = isAudioOnly && (
-                normalizedAudioCodec.contains("mp4a.40.5") ||
-                    normalizedAudioCodec.contains("mp4a.40.29")
-                )
             return fragments.isNotEmpty() ||
-                needsHeAacNormalization ||
                 normalizedProtocol.contains("m3u8") ||
                 normalizedProtocol.contains("dash") ||
                 normalizedProtocol.contains("segments") ||
@@ -58,10 +62,10 @@ data class MediaStream(
         }
 
     val isVideoOnly: Boolean
-        get() = !videoCodec.isNullOrBlank() && audioCodec.isNullOrBlank()
+        get() = hasVideo && (audioCodec.isNullOrBlank() || audioCodec.equals("none", ignoreCase = true))
 
     val isAudioOnly: Boolean
-        get() = videoCodec.isNullOrBlank() && !audioCodec.isNullOrBlank()
+        get() = !hasVideo && !audioCodec.isNullOrBlank() && !audioCodec.equals("none", ignoreCase = true)
 }
 
 data class ResolvedDownload(
@@ -116,6 +120,10 @@ class VideoFlowApi {
                 .put("url", url)
                 .put("adaptive_client", true),
         )
+        parseMediaInfo(url, root)
+    }
+
+    internal fun parseMediaInfo(url: String, root: JSONObject): MediaInfo {
         val video = root.getJSONObject("video")
         val downloads = video.optJSONArray("downloads")
         val formats = buildList {
@@ -125,18 +133,20 @@ class VideoFlowApi {
                     val id = item.optString("id").takeIf(String::isNotBlank) ?: continue
                     val kind = item.optString("kind")
                     val requiresMerge = item.optBoolean("requires_merge", false)
+                    val audioBitrate = item.optDouble("audio_bitrate_kbps", 0.0).takeIf { it > 0 }?.toInt()
+                        ?: item.optDouble("bitrate_kbps", 0.0).takeIf { kind == "audio" && it > 0 }?.toInt()
                     add(
                         MediaFormat(
                             formatId = id,
                             label = item.optString("label", id),
                             extension = item.optString("ext", if (kind == "audio") "m4a" else "mp4"),
                             height = item.optInt("height", 0).takeIf { it > 0 },
-                            width = null,
+                            width = item.optInt("width", 0).takeIf { it > 0 },
                             framesPerSecond = item.optDouble("fps", 0.0).takeIf { it > 0 }?.toInt(),
-                            audioBitrateKbps = null,
+                            audioBitrateKbps = audioBitrate,
                             fileSize = item.optLong("filesize", -1L).takeIf { it > 0L },
                             hasVideo = kind != "audio",
-                            hasAudio = kind == "audio" || !requiresMerge,
+                            hasAudio = kind == "audio" || (kind != "video_only" && !requiresMerge),
                             requiresMerge = requiresMerge,
                         ),
                     )
@@ -186,7 +196,7 @@ class VideoFlowApi {
             }
         }
 
-        MediaInfo(
+        return MediaInfo(
             id = video.optString("id").takeIf(String::isNotBlank),
             sourceUrl = url,
             title = video.optString("title", "Media"),

@@ -116,6 +116,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     .filter { it.hasAudio && !it.hasVideo }
                     .maxByOrNull { it.audioBitrateKbps ?: 0 }
                     ?: media.formats.firstOrNull { it.hasAudio && !it.hasVideo }
+                    ?: media.formats.firstOrNull(MediaFormat::hasAudio)
                 val preferredTrack = media.audioTracks.firstOrNull { it.id == media.defaultAudioTrackId }
                     ?: media.audioTracks.firstOrNull { it.isOriginal }
                     ?: media.audioTracks.firstOrNull { it.isDefault }
@@ -214,7 +215,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         } ?: return
         val format = when (current.selectedKind) {
             DownloadKind.VIDEO -> media.formats.firstOrNull { it.formatId == selectedId && it.hasVideo }
-            DownloadKind.AUDIO -> media.formats.firstOrNull { it.formatId == selectedId && it.hasAudio && !it.hasVideo }
+            DownloadKind.AUDIO -> media.formats.firstOrNull { it.formatId == selectedId && it.hasAudio }
         } ?: return
         val selectedTrack = media.audioTracks.firstOrNull { it.id == current.selectedAudioTrackId }
         val selectedTrackId = selectedTrack?.id
@@ -301,6 +302,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun userFacingError(error: Throwable): String {
         if (error is IllegalArgumentException) return app.getString(R.string.invalid_url)
+        if (error is ApiException) {
+            return when (error.code) {
+                "unsupported_platform" -> app.getString(R.string.error_unsupported_platform)
+                "private_or_login_required" -> app.getString(R.string.error_private_or_login_required)
+                "video_unavailable" -> app.getString(R.string.error_video_unavailable)
+                "video_too_long" -> app.getString(R.string.error_video_too_long)
+                "rate_limited" -> app.getString(R.string.error_rate_limited)
+                else -> app.getString(R.string.analysis_failed)
+            }
+        }
         return app.getString(R.string.analysis_failed)
     }
 }

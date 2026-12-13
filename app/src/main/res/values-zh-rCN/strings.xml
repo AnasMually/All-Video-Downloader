@@ -5,7 +5,7 @@
     <string name="downloads">下载</string>
     <string name="settings">设置</string>
     <string name="hero_title">下载视频或音频</string>
-    <string name="supported_platforms">YouTube • Facebook • Instagram • X • TikTok</string>
+    <string name="supported_platforms">YouTube • Facebook • Instagram • X • TikTok • Vimeo • Reddit • SoundCloud • +</string>
     <string name="video_link">视频链接</string>
     <string name="video_link_hint">粘贴公开媒体链接</string>
     <string name="paste">粘贴</string>
@@ -121,4 +121,9 @@
     <string name="download_app">下载应用</string>
     <string name="processing_media">正在处理文件… %1$d%%</string>
     <string name="download_failed_user">无法完成下载。请重试或选择其他画质。</string>
+    <string name="error_unsupported_platform">当前暂不支持该网站或链接。</string>
+    <string name="error_private_or_login_required">此视频为私密视频或需要登录才能访问。</string>
+    <string name="error_video_unavailable">此视频不可用或已被删除。</string>
+    <string name="error_video_too_long">此视频时长超出了支持的最大限制。</string>
+    <string name="error_rate_limited">当前请求过多，请稍后再试。</string>
 </resources>

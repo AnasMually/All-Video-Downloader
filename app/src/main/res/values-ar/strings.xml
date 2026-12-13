@@ -4,7 +4,7 @@
     <string name="downloads">التنزيلات</string>
     <string name="settings">الإعدادات</string>
     <string name="hero_title">نزّل الفيديو أو الصوت</string>
-    <string name="supported_platforms">YouTube • Facebook • Instagram • X • TikTok</string>
+    <string name="supported_platforms">YouTube • Facebook • Instagram • X • TikTok • Vimeo • Reddit • SoundCloud • +</string>
     <string name="video_link">رابط الفيديو</string>
     <string name="video_link_hint">الصق رابط وسائط عامًا</string>
     <string name="paste">لصق</string>
@@ -121,4 +121,9 @@
     <string name="preparing_download_engine">جارٍ تجهيز التنزيل…</string>
     <string name="download_completed">اكتمل التنزيل</string>
     <string name="download_failed">فشل التنزيل</string>
+    <string name="error_unsupported_platform">هذا الموقع أو الرابط غير مدعوم حاليًا.</string>
+    <string name="error_private_or_login_required">هذا الفيديو خاص أو يتطلب تسجيل الدخول.</string>
+    <string name="error_video_unavailable">هذا الفيديو غير متاح أو تمت إزالته.</string>
+    <string name="error_video_too_long">مدة هذا الفيديو تتجاوز الحد الأقصى المسموح به.</string>
+    <string name="error_rate_limited">طلبات كثيرة جدًا حاليًا. يُرجى الانتظار قليلًا والمحاولة مجددًا.</string>
 </resources>

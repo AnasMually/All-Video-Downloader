@@ -26,6 +26,7 @@ import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.roundToInt
 import kotlinx.coroutines.CancellationException
@@ -343,19 +344,44 @@ class DownloadService : Service() {
         return when (task.kind) {
             DownloadKind.AUDIO -> {
                 val stream = resolved.stream ?: resolved.audio ?: error("API did not return an audio stream")
-                val source = downloadStream(task, stream, directory, SOURCE_AUDIO_STEM, 0, 90)
+                val source = downloadStreamWithTikTokFallback(
+                    task = task,
+                    stream = stream,
+                    directory = directory,
+                    outputStem = SOURCE_AUDIO_STEM,
+                    progressStart = 0,
+                    progressEnd = 90,
+                    preferAudio = true,
+                )
                 throwIfStopRequested(task.id)
                 val extension = stream.extension.lowercase().ifBlank { "m4a" }
-                if (extension == "m4a" || extension == "mp4" || extension == "aac") {
+                val canDirectMove = (extension == "m4a" || extension == "mp4" || extension == "aac") &&
+                    !stream.isHeAac &&
+                    !mediaProcessor.hasVideoTrack(source)
+                if (canDirectMove) {
                     val output = File(directory, DownloadFormatTools.outputFileName(task, "m4a"))
                     moveFile(source, output)
-                    updateProgress(task.id, 99)
+                    updateProgress(task.id, 99, speedBytesPerSecond = 0L, etaSeconds = 0L)
                     output
                 } else {
-                    updateProgress(task.id, 92)
+                    updateProgress(task.id, 90, speedBytesPerSecond = 0L, etaSeconds = 0L)
                     val output = File(directory, DownloadFormatTools.outputFileName(task, "m4a"))
-                    mediaProcessor.convertToM4a(source, output)
-                    updateProgress(task.id, 99)
+                    val convertDone = AtomicBoolean(false)
+                    try {
+                        mediaProcessor.convertToM4a(source, output) { pct ->
+                            if (!convertDone.get() && !requestedStops.containsKey(task.id)) {
+                                val mapped = (90 + (pct * 9 / 100)).coerceIn(90, 99)
+                                serviceScope.launch {
+                                    if (!convertDone.get() && !requestedStops.containsKey(task.id)) {
+                                        updateProgress(task.id, mapped, speedBytesPerSecond = 0L, etaSeconds = 0L)
+                                    }
+                                }
+                            }
+                        }
+                    } finally {
+                        convertDone.set(true)
+                    }
+                    updateProgress(task.id, 99, speedBytesPerSecond = 0L, etaSeconds = 0L)
                     output
                 }
             }
@@ -399,27 +425,48 @@ class DownloadService : Service() {
                         0L,
                         0L,
                     )
-
-                    val muxAudio = if (
-                        audioStream.extension.equals("m4a", true) ||
-                        audioStream.extension.equals("mp4", true)
-                    ) {
-                        audio
-                    } else {
-                        updateProgress(task.id, 92, speedBytesPerSecond = 0L, etaSeconds = 0L)
-                        File(directory, "$NORMALIZED_AUDIO_STEM.m4a").also { normalized ->
-                            mediaProcessor.convertToM4a(audio, normalized)
-                        }
-                    }
                     throwIfStopRequested(task.id)
-                    updateProgress(task.id, 95, speedBytesPerSecond = 0L, etaSeconds = 0L)
                     val output = File(directory, DownloadFormatTools.outputFileName(task, "mp4"))
-                    mediaProcessor.muxMp4(video, muxAudio, output) { requestedStops.containsKey(task.id) }
+                    val muxDone = AtomicBoolean(false)
+                    try {
+                        mediaProcessor.muxMp4(
+                            video = video,
+                            audio = audio,
+                            output = output,
+                            audioCodecHint = audioStream.audioCodec,
+                            onProgress = { pct ->
+                                if (!muxDone.get() && !requestedStops.containsKey(task.id)) {
+                                    val mapped = (90 + (pct * 9 / 100)).coerceIn(90, 99)
+                                    serviceScope.launch {
+                                        if (!muxDone.get() && !requestedStops.containsKey(task.id)) {
+                                            updateProgress(
+                                                task.id,
+                                                mapped,
+                                                speedBytesPerSecond = 0L,
+                                                etaSeconds = 0L,
+                                            )
+                                        }
+                                    }
+                                }
+                            },
+                            shouldStop = { requestedStops.containsKey(task.id) },
+                        )
+                    } finally {
+                        muxDone.set(true)
+                    }
                     updateProgress(task.id, 99, speedBytesPerSecond = 0L, etaSeconds = 0L)
                     output
                 } else {
                     val stream = resolved.stream ?: error("API did not return a direct video stream")
-                    val source = downloadStream(task, stream, directory, SOURCE_VIDEO_STEM, 0, 98)
+                    val source = downloadStreamWithTikTokFallback(
+                        task = task,
+                        stream = stream,
+                        directory = directory,
+                        outputStem = SOURCE_VIDEO_STEM,
+                        progressStart = 0,
+                        progressEnd = 98,
+                        preferAudio = false,
+                    )
                     val extension = stream.extension.lowercase()
                         .ifBlank { resolved.extension.lowercase().ifBlank { "mp4" } }
                     val output = File(directory, DownloadFormatTools.outputFileName(task, extension))
@@ -429,6 +476,50 @@ class DownloadService : Service() {
                 }
             }
         }
+    }
+
+    private suspend fun downloadStreamWithTikTokFallback(
+        task: DownloadTask,
+        stream: MediaStream,
+        directory: File,
+        outputStem: String,
+        progressStart: Int,
+        progressEnd: Int,
+        preferAudio: Boolean,
+    ): File {
+        return try {
+            downloadStream(task, stream, directory, outputStem, progressStart, progressEnd)
+        } catch (error: HttpStatusException) {
+            val isAuthBlocked = error.code == HttpURLConnection.HTTP_FORBIDDEN ||
+                error.code == HttpURLConnection.HTTP_UNAUTHORIZED
+            if (!isAuthBlocked ||
+                !TikTokDirectFallback.isTikTokUrl(task.sourceUrl) ||
+                stream.url.contains("/aweme/v1/play/")
+            ) {
+                throw error
+            }
+            directory.listFiles()
+                ?.filter { it.name.startsWith("$outputStem.") }
+                ?.forEach { stale -> if (stale.isDirectory) stale.deleteRecursively() else stale.delete() }
+            val preferredHeight = parsePreferredHeight(task.formatLabel)
+            val fallbackStream = TikTokDirectFallback.resolveDirectStream(
+                pageUrl = task.sourceUrl,
+                preferredHeight = preferredHeight,
+                preferAudio = preferAudio,
+            ) ?: throw error
+            downloadStream(task, fallbackStream, directory, outputStem, progressStart, progressEnd)
+        }
+    }
+
+    private fun parsePreferredHeight(label: String): Int? {
+        val normalized = label.trim()
+        if (normalized.contains("4K", ignoreCase = true)) return 2160
+        if (normalized.contains("2K", ignoreCase = true)) return 1440
+        return Regex("""(\d{3,4})p""", RegexOption.IGNORE_CASE)
+            .find(normalized)
+            ?.groupValues
+            ?.getOrNull(1)
+            ?.toIntOrNull()
     }
 
     private suspend fun downloadStream(
@@ -444,7 +535,27 @@ class DownloadService : Service() {
             if (adaptiveFile.isFile && adaptiveFile.length() > 0L) return adaptiveFile
             if (adaptiveFile.exists()) adaptiveFile.delete()
             updateProgress(task.id, progressStart)
-            mediaProcessor.materializeAdaptiveStream(stream, adaptiveFile)
+            val adaptiveDone = AtomicBoolean(false)
+            try {
+                mediaProcessor.materializeAdaptiveStream(stream, adaptiveFile) { pct ->
+                    if (!adaptiveDone.get() && !requestedStops.containsKey(task.id)) {
+                        val mapped = (progressStart + ((progressEnd - progressStart) * pct / 100))
+                            .coerceIn(progressStart, progressEnd)
+                        serviceScope.launch {
+                            if (!adaptiveDone.get() && !requestedStops.containsKey(task.id)) {
+                                updateProgress(
+                                    task.id,
+                                    mapped,
+                                    speedBytesPerSecond = 0L,
+                                    etaSeconds = 0L,
+                                )
+                            }
+                        }
+                    }
+                }
+            } finally {
+                adaptiveDone.set(true)
+            }
             throwIfStopRequested(task.id)
             require(adaptiveFile.isFile && adaptiveFile.length() > 0L) {
                 "Adaptive media export produced an empty file"
@@ -537,7 +648,7 @@ class DownloadService : Service() {
         if (code !in listOf(HttpURLConnection.HTTP_OK, HttpURLConnection.HTTP_PARTIAL)) {
             unregisterConnection(connection)
             connection.disconnect()
-            error("HTTP $code while downloading media")
+            throw HttpStatusException(code, "HTTP $code while downloading media")
         }
 
         val contentLength = connection.contentLengthLong.takeIf { it > 0L }
@@ -736,7 +847,7 @@ class DownloadService : Service() {
                 throw RangeDownloadUnsupportedException()
             }
             if (code != HttpURLConnection.HTTP_PARTIAL) {
-                error("HTTP $code while downloading media segment")
+                throw HttpStatusException(code, "HTTP $code while downloading media segment")
             }
 
             var remaining = expectedLength - existing
@@ -1010,6 +1121,7 @@ class DownloadService : Service() {
     }
 
     private class RangeDownloadUnsupportedException : IllegalStateException()
+    private class HttpStatusException(val code: Int, message: String) : IllegalStateException(message)
 
     companion object {
         const val ACTION_ENQUEUE = "com.anas_mugally.videodownloader.action.ENQUEUE"

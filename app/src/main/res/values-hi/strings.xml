@@ -5,7 +5,7 @@
     <string name="downloads">डाउनलोड</string>
     <string name="settings">सेटिंग्स</string>
     <string name="hero_title">वीडियो या ऑडियो डाउनलोड करें</string>
-    <string name="supported_platforms">YouTube • Facebook • Instagram • X • TikTok</string>
+    <string name="supported_platforms">YouTube • Facebook • Instagram • X • TikTok • Vimeo • Reddit • SoundCloud • +</string>
     <string name="video_link">वीडियो लिंक</string>
     <string name="video_link_hint">सार्वजनिक मीडिया लिंक पेस्ट करें</string>
     <string name="paste">पेस्ट</string>
@@ -121,4 +121,9 @@
     <string name="download_app">ऐप डाउनलोड करें</string>
     <string name="processing_media">मीडिया तैयार किया जा रहा है… %1$d%%</string>
     <string name="download_failed_user">डाउनलोड पूरा नहीं हो सका। फिर से कोशिश करें या दूसरी क्वालिटी चुनें।</string>
+    <string name="error_unsupported_platform">यह साइट या लिंक फ़िलहाल समर्थित नहीं है।</string>
+    <string name="error_private_or_login_required">यह वीडियो निजी है या इसके लिए लॉगिन आवश्यक है।</string>
+    <string name="error_video_unavailable">यह वीडियो उपलब्ध नहीं है या हटा दिया गया है।</string>
+    <string name="error_video_too_long">इस वीडियो की अवधि अधिकतम सीमा से अधिक है।</string>
+    <string name="error_rate_limited">अभी बहुत अधिक अनुरोध हो रहे हैं। कृपया थोड़ी देर बाद फिर प्रयास करें।</string>
 </resources>

@@ -5,7 +5,7 @@
     <string name="downloads">Téléchargements</string>
     <string name="settings">Paramètres</string>
     <string name="hero_title">Télécharger une vidéo ou un audio</string>
-    <string name="supported_platforms">YouTube • Facebook • Instagram • X • TikTok</string>
+    <string name="supported_platforms">YouTube • Facebook • Instagram • X • TikTok • Vimeo • Reddit • SoundCloud • +</string>
     <string name="video_link">Lien vidéo</string>
     <string name="video_link_hint">Collez un lien média public</string>
     <string name="paste">Coller</string>
@@ -121,4 +121,9 @@
     <string name="download_app">Télécharger l’app</string>
     <string name="processing_media">Préparation du fichier… %1$d%%</string>
     <string name="download_failed_user">Impossible de terminer le téléchargement. Réessayez ou choisissez une autre qualité.</string>
+    <string name="error_unsupported_platform">Ce site ou ce lien n’est pas pris en charge actuellement.</string>
+    <string name="error_private_or_login_required">Cette vidéo nécessite une connexion ou est privée.</string>
+    <string name="error_video_unavailable">Cette vidéo est indisponible ou a été supprimée.</string>
+    <string name="error_video_too_long">Cette vidéo dépasse la durée maximale autorisée.</string>
+    <string name="error_rate_limited">Trop de requêtes pour le moment. Patientez un instant et réessayez.</string>
 </resources>

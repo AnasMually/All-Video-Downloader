@@ -5,7 +5,7 @@
     <string name="downloads">Downloads</string>
     <string name="settings">Configurações</string>
     <string name="hero_title">Baixar vídeo ou áudio</string>
-    <string name="supported_platforms">YouTube • Facebook • Instagram • X • TikTok</string>
+    <string name="supported_platforms">YouTube • Facebook • Instagram • X • TikTok • Vimeo • Reddit • SoundCloud • +</string>
     <string name="video_link">Link do vídeo</string>
     <string name="video_link_hint">Cole um link público de mídia</string>
     <string name="paste">Colar</string>
@@ -121,4 +121,9 @@
     <string name="download_app">Baixar app</string>
     <string name="processing_media">Processando arquivo… %1$d%%</string>
     <string name="download_failed_user">Não foi possível concluir o download. Tente novamente ou escolha outra qualidade.</string>
+    <string name="error_unsupported_platform">Este site ou link não é compatível no momento.</string>
+    <string name="error_private_or_login_required">Este vídeo requer login ou é privado.</string>
+    <string name="error_video_unavailable">Este vídeo está indisponível ou foi removido.</string>
+    <string name="error_video_too_long">Este vídeo excede a duração máxima suportada.</string>
+    <string name="error_rate_limited">Muitas solicitações no momento. Aguarde um instante e tente novamente.</string>
 </resources>

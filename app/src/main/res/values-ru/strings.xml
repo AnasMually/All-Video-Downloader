@@ -5,7 +5,7 @@
     <string name="downloads">Загрузки</string>
     <string name="settings">Настройки</string>
     <string name="hero_title">Скачать видео или аудио</string>
-    <string name="supported_platforms">YouTube • Facebook • Instagram • X • TikTok</string>
+    <string name="supported_platforms">YouTube • Facebook • Instagram • X • TikTok • Vimeo • Reddit • SoundCloud • +</string>
     <string name="video_link">Ссылка на видео</string>
     <string name="video_link_hint">Вставьте публичную ссылку на медиа</string>
     <string name="paste">Вставить</string>
@@ -121,4 +121,9 @@
     <string name="download_app">Скачать приложение</string>
     <string name="processing_media">Подготовка файла… %1$d%%</string>
     <string name="download_failed_user">Не удалось завершить загрузку. Повторите попытку или выберите другое качество.</string>
+    <string name="error_unsupported_platform">Этот сайт или ссылка пока не поддерживаются.</string>
+    <string name="error_private_or_login_required">Это видео является приватным или требует входа в аккаунт.</string>
+    <string name="error_video_unavailable">Это видео недоступно или было удалено.</string>
+    <string name="error_video_too_long">Длительность этого видео превышает допустимый предел.</string>
+    <string name="error_rate_limited">Слишком много запросов прямо сейчас. Подождите немного и повторите попытку.</string>
 </resources>

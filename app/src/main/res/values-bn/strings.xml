@@ -5,7 +5,7 @@
     <string name="downloads">ডাউনলোড</string>
     <string name="settings">সেটিংস</string>
     <string name="hero_title">ভিডিও বা অডিও ডাউনলোড করুন</string>
-    <string name="supported_platforms">YouTube • Facebook • Instagram • X • TikTok</string>
+    <string name="supported_platforms">YouTube • Facebook • Instagram • X • TikTok • Vimeo • Reddit • SoundCloud • +</string>
     <string name="video_link">ভিডিও লিংক</string>
     <string name="video_link_hint">একটি পাবলিক মিডিয়া লিংক পেস্ট করুন</string>
     <string name="paste">পেস্ট</string>
@@ -121,4 +121,9 @@
     <string name="download_app">অ্যাপ ডাউনলোড করুন</string>
     <string name="processing_media">ফাইল প্রস্তুত করা হচ্ছে… %1$d%%</string>
     <string name="download_failed_user">ডাউনলোড সম্পন্ন করা যায়নি। আবার চেষ্টা করুন অথবা অন্য মান বেছে নিন।</string>
+    <string name="error_unsupported_platform">এই সাইট বা লিংকটি বর্তমানে সমর্থিত নয়।</string>
+    <string name="error_private_or_login_required">এই ভিডিওটি প্রাইভেট অথবা লগইন প্রয়োজন।</string>
+    <string name="error_video_unavailable">এই ভিডিওটি উপলভ্য নয় বা সরিয়ে ফেলা হয়েছে।</string>
+    <string name="error_video_too_long">এই ভিডিওটির দৈর্ঘ্য অনুমোদিত সীমার চেয়ে বেশি।</string>
+    <string name="error_rate_limited">এই মুহূর্তে অনেক অনুরোধ হয়েছে। কিছুক্ষণ পরে আবার চেষ্টা করুন।</string>
 </resources>

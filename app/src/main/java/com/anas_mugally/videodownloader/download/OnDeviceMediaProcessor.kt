@@ -12,18 +12,24 @@ import androidx.annotation.OptIn
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.util.Clock
+import androidx.media3.common.util.MediaFormatUtil
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.dash.DashMediaSource
 import androidx.media3.exoplayer.hls.HlsMediaSource
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.MediaSource
+import androidx.media3.muxer.Mp4Muxer
+import androidx.media3.muxer.Muxer
 import androidx.media3.transformer.Composition
 import androidx.media3.transformer.DefaultDecoderFactory
 import androidx.media3.transformer.EditedMediaItem
+import androidx.media3.transformer.EditedMediaItemSequence
 import androidx.media3.transformer.ExoPlayerAssetLoader
 import androidx.media3.transformer.ExportException
 import androidx.media3.transformer.ExportResult
+import androidx.media3.transformer.InAppMuxer
+import androidx.media3.transformer.ProgressHolder
 import androidx.media3.transformer.Transformer
 import com.anas_mugally.videodownloader.data.MediaFragment
 import com.anas_mugally.videodownloader.data.MediaStream
@@ -36,6 +42,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -49,24 +56,34 @@ class OnDeviceMediaProcessor(context: Context) {
     private val mainHandler = Handler(Looper.getMainLooper())
     @Volatile private var activeCancellation: (() -> Unit)? = null
 
-    suspend fun convertToM4a(source: File, output: File) {
+    suspend fun convertToM4a(
+        source: File,
+        output: File,
+        onProgress: ((Int) -> Unit)? = null,
+    ) {
         require(source.isFile && source.length() > 0L) { "Downloaded audio is empty" }
         output.parentFile?.mkdirs()
         if (output.exists()) output.delete()
 
         exportWithTransformer(
             transformer = Transformer.Builder(appContext)
+                .setMuxerFactory(InAppMuxer.Factory.Builder().build())
                 .setAudioMimeType(MimeTypes.AUDIO_AAC),
             item = EditedMediaItem.Builder(MediaItem.fromUri(Uri.fromFile(source)))
                 .setRemoveVideo(true)
                 .build(),
             output = output,
             emptyOutputMessage = "Media3 produced an empty M4A file",
+            onProgress = onProgress,
         )
     }
 
     /** Downloads and materializes adaptive HLS/DASH media on the phone. */
-    suspend fun materializeAdaptiveStream(stream: MediaStream, output: File) {
+    suspend fun materializeAdaptiveStream(
+        stream: MediaStream,
+        output: File,
+        onProgress: ((Int) -> Unit)? = null,
+    ) {
         require(stream.isAdaptiveManifest) { "The stream is not adaptive media" }
         output.parentFile?.mkdirs()
         if (output.exists()) output.delete()
@@ -77,7 +94,7 @@ class OnDeviceMediaProcessor(context: Context) {
         // return login HTML. Rebuild the fragmented MP4 locally instead of asking
         // Media3 to treat the representation URL as an MPD or standalone file.
         if (stream.fragments.isNotEmpty()) {
-            materializeFragments(stream, output)
+            materializeFragments(stream, output, onProgress)
             return
         }
 
@@ -123,6 +140,7 @@ class OnDeviceMediaProcessor(context: Context) {
         if (stream.isAudioOnly) editedItemBuilder.setRemoveVideo(true)
 
         val transformerBuilder = Transformer.Builder(appContext)
+            .setMuxerFactory(InAppMuxer.Factory.Builder().build())
             .setAssetLoaderFactory(assetLoaderFactory)
         if (stream.isAudioOnly) transformerBuilder.setAudioMimeType(MimeTypes.AUDIO_AAC)
 
@@ -131,10 +149,15 @@ class OnDeviceMediaProcessor(context: Context) {
             item = editedItemBuilder.build(),
             output = output,
             emptyOutputMessage = "Media3 produced an empty adaptive media file",
+            onProgress = onProgress,
         )
     }
 
-    private suspend fun materializeFragments(stream: MediaStream, output: File) = withContext(Dispatchers.IO) {
+    private suspend fun materializeFragments(
+        stream: MediaStream,
+        output: File,
+        onProgress: ((Int) -> Unit)? = null,
+    ) = withContext(Dispatchers.IO) {
         require(stream.fragments.isNotEmpty()) { "Fragmented media plan is empty" }
         val partDirectory = File(output.parentFile, output.name + ".fragments").apply { mkdirs() }
         val assembled = File(output.parentFile, output.name + ".assembling")
@@ -151,6 +174,7 @@ class OnDeviceMediaProcessor(context: Context) {
 
         try {
             val localParts = ArrayList<File>(stream.fragments.size)
+            val totalFragments = stream.fragments.size
             stream.fragments.forEachIndexed { index, fragment ->
                 currentCoroutineContext().ensureActive()
                 if (cancelled.get()) throw MediaProcessingStoppedException()
@@ -159,6 +183,7 @@ class OnDeviceMediaProcessor(context: Context) {
                 val expected = fragment.fileSize
                 if (target.isFile && expected != null && target.length() == expected) {
                     localParts += target
+                    onProgress?.invoke((((index + 1) * 100) / totalFragments).coerceIn(0, 100))
                     return@forEachIndexed
                 }
                 if (target.exists()) target.delete()
@@ -209,6 +234,7 @@ class OnDeviceMediaProcessor(context: Context) {
                     partial.delete()
                 }
                 localParts += target
+                onProgress?.invoke((((index + 1) * 100) / totalFragments).coerceIn(0, 100))
             }
 
             FileOutputStream(assembled, false).buffered(FRAGMENT_BUFFER_BYTES).use { sink ->
@@ -312,14 +338,64 @@ class OnDeviceMediaProcessor(context: Context) {
         item: EditedMediaItem,
         output: File,
         emptyOutputMessage: String,
+        onProgress: ((Int) -> Unit)? = null,
+    ) {
+        startTransformerExport(
+            transformer = transformer,
+            output = output,
+            emptyOutputMessage = emptyOutputMessage,
+            onProgress = onProgress,
+        ) { builtTransformer ->
+            builtTransformer.start(item, output.absolutePath)
+        }
+    }
+
+    private suspend fun exportCompositionWithTransformer(
+        transformer: Transformer.Builder,
+        composition: Composition,
+        output: File,
+        emptyOutputMessage: String,
+        onProgress: ((Int) -> Unit)? = null,
+    ) {
+        startTransformerExport(
+            transformer = transformer,
+            output = output,
+            emptyOutputMessage = emptyOutputMessage,
+            onProgress = onProgress,
+        ) { builtTransformer ->
+            builtTransformer.start(composition, output.absolutePath)
+        }
+    }
+
+    private suspend fun startTransformerExport(
+        transformer: Transformer.Builder,
+        output: File,
+        emptyOutputMessage: String,
+        onProgress: ((Int) -> Unit)?,
+        startBlock: (Transformer) -> Unit,
     ) {
         withContext(Dispatchers.Main.immediate) {
             suspendCancellableCoroutine { continuation ->
                 var finished = false
                 lateinit var builtTransformer: Transformer
+                val progressHolder = ProgressHolder()
+                lateinit var progressPoll: Runnable
 
                 fun clearActive() {
+                    mainHandler.removeCallbacks(progressPoll)
                     if (activeCancellation != null) activeCancellation = null
+                }
+
+                progressPoll = object : Runnable {
+                    override fun run() {
+                        if (finished) return
+                        if (builtTransformer.getProgress(progressHolder) == Transformer.PROGRESS_STATE_AVAILABLE) {
+                            onProgress?.invoke(progressHolder.progress.coerceIn(0, 100))
+                        }
+                        if (!finished) {
+                            mainHandler.postDelayed(this, TRANSFORMER_PROGRESS_POLL_MS)
+                        }
+                    }
                 }
 
                 val listener = object : Transformer.Listener {
@@ -328,6 +404,7 @@ class OnDeviceMediaProcessor(context: Context) {
                         finished = true
                         clearActive()
                         if (output.isFile && output.length() > 0L) {
+                            onProgress?.invoke(100)
                             continuation.resume(Unit)
                         } else {
                             continuation.resumeWithException(InvalidDownloadedMediaException(emptyOutputMessage))
@@ -354,8 +431,8 @@ class OnDeviceMediaProcessor(context: Context) {
                 activeCancellation = cancel@{
                     if (finished) return@cancel
                     finished = true
-                    builtTransformer.cancel()
                     clearActive()
+                    builtTransformer.cancel()
                     output.delete()
                     continuation.resumeWithException(MediaProcessingStoppedException())
                 }
@@ -363,14 +440,17 @@ class OnDeviceMediaProcessor(context: Context) {
                     mainHandler.post {
                         if (!finished) {
                             finished = true
-                            builtTransformer.cancel()
                             clearActive()
+                            builtTransformer.cancel()
                             output.delete()
                         }
                     }
                 }
 
-                builtTransformer.start(item, output.absolutePath)
+                startBlock(builtTransformer)
+                if (onProgress != null && !finished) {
+                    mainHandler.postDelayed(progressPoll, TRANSFORMER_PROGRESS_POLL_MS)
+                }
             }
         }
     }
@@ -379,17 +459,292 @@ class OnDeviceMediaProcessor(context: Context) {
         mainHandler.post { activeCancellation?.invoke() }
     }
 
+    fun hasVideoTrack(file: File): Boolean {
+        if (!file.isFile || file.length() <= 0L) return false
+        val extractor = MediaExtractor()
+        return try {
+            extractor.setDataSource(file.absolutePath)
+            (0 until extractor.trackCount).any { index ->
+                extractor.getTrackFormat(index)
+                    .getString(MediaFormat.KEY_MIME)
+                    .orEmpty()
+                    .startsWith("video/")
+            }
+        } catch (_: Throwable) {
+            false
+        } finally {
+            extractor.release()
+        }
+    }
+
     suspend fun muxMp4(
         video: File,
         audio: File,
         output: File,
+        audioCodecHint: String? = null,
+        onProgress: ((Int) -> Unit)? = null,
         shouldStop: () -> Boolean = { false },
-    ) = withContext(Dispatchers.IO) {
+    ) {
         require(video.isFile && video.length() > 0L) { "Downloaded video is empty" }
-        require(audio.isFile && audio.length() > 0L) { "Converted audio is empty" }
+        require(audio.isFile && audio.length() > 0L) { "Downloaded audio is empty" }
         output.parentFile?.mkdirs()
         if (output.exists()) output.delete()
+        if (shouldStop()) throw MediaProcessingStoppedException()
 
+        val (videoMime, audioMime, audioIsHeAac) = withContext(Dispatchers.IO) {
+            val (vMime, _) = inspectPrimaryTrack(video, "video/")
+            val (aMime, aFormat) = inspectPrimaryTrack(audio, "audio/")
+            Triple(vMime, aMime, isHeAacTrack(aFormat, audioCodecHint))
+        }
+
+        val transmuxVideo = videoMime in IN_APP_TRANSMUXABLE_VIDEO_MIMES
+        val transmuxAudio = (audioMime == MimeTypes.AUDIO_AAC) && !audioIsHeAac
+
+        // Attempt 1: Media3 Composition + InAppMuxer (transmuxes AVC/HEVC/AV1 + AAC-LC;
+        // automatically transcodes VP9 -> H.264 and HE-AAC/Opus/Vorbis -> AAC-LC).
+        var firstError: Throwable? = null
+        try {
+            if (shouldStop()) throw MediaProcessingStoppedException()
+            exportMuxedComposition(
+                video = video,
+                audio = audio,
+                output = output,
+                transmuxVideo = transmuxVideo,
+                transmuxAudio = transmuxAudio,
+                onProgress = onProgress,
+            )
+            return
+        } catch (error: Throwable) {
+            if (error is CancellationException || error is MediaProcessingStoppedException) throw error
+            firstError = error
+            if (output.exists()) output.delete()
+        }
+
+        // Attempt 2: Full transcode retry when transmuxing failed due to container/csd quirks.
+        if (transmuxVideo || transmuxAudio) {
+            try {
+                if (shouldStop()) throw MediaProcessingStoppedException()
+                exportMuxedComposition(
+                    video = video,
+                    audio = audio,
+                    output = output,
+                    transmuxVideo = false,
+                    transmuxAudio = false,
+                    onProgress = onProgress,
+                )
+                return
+            } catch (error: Throwable) {
+                if (error is CancellationException || error is MediaProcessingStoppedException) throw error
+                if (firstError == null) firstError = error
+                if (output.exists()) output.delete()
+            }
+        }
+
+        // Attempt 3 & 4: Pure-Java Media3 Mp4Muxer fallback, then platform MediaMuxer fallback.
+        var normalizedAudioTemp: File? = null
+        try {
+            val effectiveAudio = if (audioIsHeAac || audioMime != MimeTypes.AUDIO_AAC) {
+                val candidate = File(output.parentFile, "${output.nameWithoutExtension}.norm-audio.m4a")
+                normalizedAudioTemp = candidate
+                runCatching {
+                    convertToM4a(audio, candidate)
+                    candidate
+                }.onFailure { error ->
+                    if (error is CancellationException || error is MediaProcessingStoppedException) throw error
+                    candidate.delete()
+                }.getOrDefault(audio)
+            } else {
+                audio
+            }
+
+            try {
+                if (shouldStop()) throw MediaProcessingStoppedException()
+                muxWithInAppMp4Muxer(video, effectiveAudio, output, shouldStop)
+                onProgress?.invoke(100)
+                return
+            } catch (error: Throwable) {
+                if (error is CancellationException || error is MediaProcessingStoppedException) throw error
+                if (output.exists()) output.delete()
+            }
+
+            muxWithPlatformMediaMuxer(video, effectiveAudio, output, shouldStop)
+            onProgress?.invoke(100)
+        } catch (fallbackError: Throwable) {
+            if (fallbackError is CancellationException || fallbackError is MediaProcessingStoppedException) {
+                throw fallbackError
+            }
+            output.delete()
+            throw firstError ?: fallbackError
+        } finally {
+            normalizedAudioTemp?.delete()
+        }
+    }
+
+    private suspend fun exportMuxedComposition(
+        video: File,
+        audio: File,
+        output: File,
+        transmuxVideo: Boolean,
+        transmuxAudio: Boolean,
+        onProgress: ((Int) -> Unit)?,
+    ) {
+        val videoItem = EditedMediaItem.Builder(MediaItem.fromUri(Uri.fromFile(video)))
+            .setRemoveAudio(true)
+            .build()
+        val audioItem = EditedMediaItem.Builder(MediaItem.fromUri(Uri.fromFile(audio)))
+            .setRemoveVideo(true)
+            .build()
+        val composition = Composition.Builder(
+            EditedMediaItemSequence.Builder(videoItem).build(),
+            EditedMediaItemSequence.Builder(audioItem).build(),
+        )
+            .setTransmuxVideo(transmuxVideo)
+            .setTransmuxAudio(transmuxAudio)
+            .build()
+
+        val builder = Transformer.Builder(appContext)
+            .setMuxerFactory(InAppMuxer.Factory.Builder().build())
+        if (!transmuxVideo) builder.setVideoMimeType(MimeTypes.VIDEO_H264)
+        if (!transmuxAudio) builder.setAudioMimeType(MimeTypes.AUDIO_AAC)
+
+        exportCompositionWithTransformer(
+            transformer = builder,
+            composition = composition,
+            output = output,
+            emptyOutputMessage = "Media3 produced an empty MP4 file",
+            onProgress = onProgress,
+        )
+    }
+
+    private suspend fun muxWithInAppMp4Muxer(
+        video: File,
+        audio: File,
+        output: File,
+        shouldStop: () -> Boolean,
+    ) = withContext(Dispatchers.IO) {
+        val videoExtractor = MediaExtractor()
+        val audioExtractor = MediaExtractor()
+        try {
+            videoExtractor.setDataSource(video.absolutePath)
+            audioExtractor.setDataSource(audio.absolutePath)
+            val videoTrack = videoExtractor.selectFirstTrack("video/")
+            val audioTrack = audioExtractor.selectFirstTrack("audio/")
+            val videoFormat = videoExtractor.getTrackFormat(videoTrack)
+            val audioFormat = audioExtractor.getTrackFormat(audioTrack)
+
+            videoExtractor.selectTrack(videoTrack)
+            audioExtractor.selectTrack(audioTrack)
+
+            val videoStartTimeUs = videoExtractor.sampleTime
+            val audioStartTimeUs = audioExtractor.sampleTime
+            if (videoStartTimeUs < 0L) {
+                throw InvalidDownloadedMediaException("Downloaded video contains no media samples")
+            }
+            if (audioStartTimeUs < 0L) {
+                throw InvalidDownloadedMediaException("Downloaded audio contains no media samples")
+            }
+
+            val baseVideoFormat = MediaFormatUtil.createFormatFromMediaFormat(videoFormat)
+            val rotation = videoFormat.integerOrNull(MediaFormat.KEY_ROTATION)
+            val media3VideoFormat = if (rotation != null && rotation != 0) {
+                baseVideoFormat.buildUpon().setRotationDegrees(rotation).build()
+            } else {
+                baseVideoFormat
+            }
+            val media3AudioFormat = MediaFormatUtil.createFormatFromMediaFormat(audioFormat)
+
+            val bufferSize = maxOf(
+                DEFAULT_MUX_BUFFER_SIZE,
+                videoFormat.integerOrNull(MediaFormat.KEY_MAX_INPUT_SIZE) ?: 0,
+                audioFormat.integerOrNull(MediaFormat.KEY_MAX_INPUT_SIZE) ?: 0,
+            ).coerceAtMost(MAX_MUX_BUFFER_SIZE)
+            val buffer = ByteBuffer.allocateDirect(bufferSize)
+            val info = MediaCodec.BufferInfo()
+            var videoDone = false
+            var audioDone = false
+            var videoSamplesWritten = 0L
+            var audioSamplesWritten = 0L
+            var lastAudioTimeUs = -1L
+
+            FileOutputStream(output).use { fos ->
+                val mp4Muxer = Mp4Muxer.Builder(fos)
+                    .setSampleCopyEnabled(true)
+                    .build()
+                try {
+                    val outputVideoTrack: Muxer.TrackToken = mp4Muxer.addTrack(media3VideoFormat)
+                    val outputAudioTrack: Muxer.TrackToken = mp4Muxer.addTrack(media3AudioFormat)
+
+                    while (!videoDone || !audioDone) {
+                        if (shouldStop()) throw MediaProcessingStoppedException()
+
+                        val rawVideoTime = if (videoDone) -1L else videoExtractor.sampleTime
+                        val rawAudioTime = if (audioDone) -1L else audioExtractor.sampleTime
+                        if (rawVideoTime < 0L) videoDone = true
+                        if (rawAudioTime < 0L) audioDone = true
+                        if (videoDone && audioDone) break
+
+                        val videoTime = if (videoDone) Long.MAX_VALUE else (rawVideoTime - videoStartTimeUs).coerceAtLeast(0L)
+                        val audioTime = if (audioDone) Long.MAX_VALUE else (rawAudioTime - audioStartTimeUs).coerceAtLeast(0L)
+
+                        val useVideo = !videoDone && (audioDone || videoTime <= audioTime)
+                        val extractor = if (useVideo) videoExtractor else audioExtractor
+                        val outputTrack = if (useVideo) outputVideoTrack else outputAudioTrack
+                        val startTimeUs = if (useVideo) videoStartTimeUs else audioStartTimeUs
+
+                        buffer.clear()
+                        val sampleSize = extractor.readSampleData(buffer, 0)
+                        if (sampleSize < 0) {
+                            if (useVideo) videoDone = true else audioDone = true
+                            continue
+                        }
+                        val extractorFlags = extractor.sampleFlags
+                        if (extractorFlags and MediaExtractor.SAMPLE_FLAG_ENCRYPTED != 0) {
+                            throw InvalidDownloadedMediaException("Encrypted media samples are not supported")
+                        }
+                        val presentationTimeUs = if (useVideo) {
+                            (extractor.sampleTime - startTimeUs).coerceAtLeast(0L)
+                        } else {
+                            val raw = (extractor.sampleTime - startTimeUs).coerceAtLeast(0L)
+                            maxOf(lastAudioTimeUs + 1L, raw).also { lastAudioTimeUs = it }
+                        }
+                        info.set(0, sampleSize, presentationTimeUs, extractorFlags.toMediaCodecFlags())
+                        val slice = buffer.duplicate().apply {
+                            position(0)
+                            limit(sampleSize)
+                        }
+                        mp4Muxer.writeSampleData(outputTrack, slice, info)
+                        if (useVideo) videoSamplesWritten++ else audioSamplesWritten++
+                        extractor.advance()
+                    }
+                } finally {
+                    mp4Muxer.close()
+                }
+            }
+
+            if (videoSamplesWritten <= 0L) {
+                throw InvalidDownloadedMediaException("No video samples were written to the final MP4")
+            }
+            if (audioSamplesWritten <= 0L) {
+                throw InvalidDownloadedMediaException("No audio samples were written to the final MP4")
+            }
+            if (!output.isFile || output.length() <= 0L) {
+                throw InvalidDownloadedMediaException("Media3 Mp4Muxer produced an empty MP4 file")
+            }
+        } catch (error: Throwable) {
+            output.delete()
+            throw error
+        } finally {
+            videoExtractor.release()
+            audioExtractor.release()
+        }
+    }
+
+    private suspend fun muxWithPlatformMediaMuxer(
+        video: File,
+        audio: File,
+        output: File,
+        shouldStop: () -> Boolean,
+    ) = withContext(Dispatchers.IO) {
         val videoExtractor = MediaExtractor()
         val audioExtractor = MediaExtractor()
         var muxer: MediaMuxer? = null
@@ -433,6 +788,7 @@ class OnDeviceMediaProcessor(context: Context) {
             var audioDone = false
             var videoSamplesWritten = 0L
             var audioSamplesWritten = 0L
+            var lastAudioTimeUs = -1L
 
             while (!videoDone || !audioDone) {
                 if (shouldStop()) throw MediaProcessingStoppedException()
@@ -443,21 +799,14 @@ class OnDeviceMediaProcessor(context: Context) {
                 if (rawAudioTime < 0L) audioDone = true
                 if (videoDone && audioDone) break
 
-                val videoTime = if (videoDone) {
-                    Long.MAX_VALUE
-                } else {
-                    (rawVideoTime - videoStartTimeUs).coerceAtLeast(0L)
-                }
-                val audioTime = if (audioDone) {
-                    Long.MAX_VALUE
-                } else {
-                    (rawAudioTime - audioStartTimeUs).coerceAtLeast(0L)
-                }
+                val videoTime = if (videoDone) Long.MAX_VALUE else (rawVideoTime - videoStartTimeUs).coerceAtLeast(0L)
+                val audioTime = if (audioDone) Long.MAX_VALUE else (rawAudioTime - audioStartTimeUs).coerceAtLeast(0L)
 
                 val useVideo = !videoDone && (audioDone || videoTime <= audioTime)
                 val extractor = if (useVideo) videoExtractor else audioExtractor
                 val outputTrack = if (useVideo) outputVideoTrack else outputAudioTrack
                 val startTimeUs = if (useVideo) videoStartTimeUs else audioStartTimeUs
+
                 buffer.clear()
                 val sampleSize = extractor.readSampleData(buffer, 0)
                 if (sampleSize < 0) {
@@ -468,13 +817,13 @@ class OnDeviceMediaProcessor(context: Context) {
                 if (extractorFlags and MediaExtractor.SAMPLE_FLAG_ENCRYPTED != 0) {
                     throw InvalidDownloadedMediaException("Encrypted media samples are not supported")
                 }
-                val presentationTimeUs = (extractor.sampleTime - startTimeUs).coerceAtLeast(0L)
-                info.set(
-                    0,
-                    sampleSize,
-                    presentationTimeUs,
-                    extractorFlags.toMediaCodecFlags(),
-                )
+                val presentationTimeUs = if (useVideo) {
+                    (extractor.sampleTime - startTimeUs).coerceAtLeast(0L)
+                } else {
+                    val raw = (extractor.sampleTime - startTimeUs).coerceAtLeast(0L)
+                    maxOf(lastAudioTimeUs + 1L, raw).also { lastAudioTimeUs = it }
+                }
+                info.set(0, sampleSize, presentationTimeUs, extractorFlags.toMediaCodecFlags())
                 mediaMuxer.writeSampleData(outputTrack, buffer, info)
                 if (useVideo) videoSamplesWritten++ else audioSamplesWritten++
                 extractor.advance()
@@ -500,6 +849,32 @@ class OnDeviceMediaProcessor(context: Context) {
             videoExtractor.release()
             audioExtractor.release()
         }
+    }
+
+    private fun inspectPrimaryTrack(file: File, mimePrefix: String): Pair<String, MediaFormat> {
+        val extractor = MediaExtractor()
+        return try {
+            extractor.setDataSource(file.absolutePath)
+            val index = extractor.selectFirstTrack(mimePrefix)
+            val format = extractor.getTrackFormat(index)
+            val mime = format.getString(MediaFormat.KEY_MIME).orEmpty()
+            mime to format
+        } finally {
+            extractor.release()
+        }
+    }
+
+    private fun isHeAacTrack(format: MediaFormat, codecHint: String?): Boolean {
+        val hint = codecHint?.lowercase().orEmpty()
+        if (hint.contains("mp4a.40.5") || hint.contains("mp4a.40.29")) {
+            return true
+        }
+        val csd0 = runCatching { format.getByteBuffer("csd-0") }.getOrNull() ?: return false
+        val dup = csd0.duplicate()
+        if (!dup.hasRemaining()) return false
+        val firstByte = dup.get().toInt() and 0xFF
+        val objectType = (firstByte ushr 3) and 0x1F
+        return objectType == 5 || objectType == 29
     }
 
     private fun MediaExtractor.selectFirstTrack(mimePrefix: String): Int {
@@ -528,6 +903,15 @@ class OnDeviceMediaProcessor(context: Context) {
         const val DEFAULT_MUX_BUFFER_SIZE = 8 * 1024 * 1024
         const val MAX_MUX_BUFFER_SIZE = 64 * 1024 * 1024
         const val FRAGMENT_BUFFER_BYTES = 256 * 1024
+        const val TRANSFORMER_PROGRESS_POLL_MS = 400L
+
+        val IN_APP_TRANSMUXABLE_VIDEO_MIMES = setOf(
+            MimeTypes.VIDEO_H264,
+            MimeTypes.VIDEO_H265,
+            MimeTypes.VIDEO_AV1,
+            MimeTypes.VIDEO_MP4V,
+            MimeTypes.VIDEO_H263,
+        )
     }
 }
 

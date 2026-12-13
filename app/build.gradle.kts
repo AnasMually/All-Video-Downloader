@@ -11,8 +11,8 @@ android {
         applicationId = "com.anas_mugally.videodownloader"
         minSdk = 29
         targetSdk = 36
-        versionCode = 15
-        versionName = "1.6.6"
+        versionCode = 16
+        versionName = "1.7.0"
         vectorDrawables.useSupportLibrary = true
 
         buildConfigField(
@@ -68,6 +68,7 @@ dependencies {
     debugImplementation("androidx.compose.ui:ui-tooling")
     implementation("androidx.datastore:datastore-preferences:1.1.1")
     implementation("androidx.media3:media3-transformer:1.5.1")
+    implementation("androidx.media3:media3-muxer:1.5.1")
     implementation("androidx.media3:media3-exoplayer:1.5.1")
     implementation("androidx.media3:media3-exoplayer-hls:1.5.1")
     implementation("androidx.media3:media3-exoplayer-dash:1.5.1")

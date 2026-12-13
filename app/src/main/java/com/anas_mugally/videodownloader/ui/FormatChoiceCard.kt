@@ -73,12 +73,22 @@ fun FormatChoiceCard(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(7.dp),
             ) {
-                Text(
-                    text = if (kind == DownloadKind.AUDIO) {
-                        stringResource(R.string.audio_quality_value, format.label)
+                val trimmedLabel = format.label.trim()
+                val audioName = stringResource(R.string.audio)
+                val displayTitle = if (kind == DownloadKind.AUDIO) {
+                    if (
+                        trimmedLabel.equals("Audio", ignoreCase = true) ||
+                        trimmedLabel.equals(audioName, ignoreCase = true)
+                    ) {
+                        audioName
                     } else {
-                        format.label
-                    },
+                        stringResource(R.string.audio_quality_value, format.label)
+                    }
+                } else {
+                    format.label
+                }
+                Text(
+                    text = displayTitle,
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.SemiBold,
                 )

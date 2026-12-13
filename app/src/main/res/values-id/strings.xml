@@ -5,7 +5,7 @@
     <string name="downloads">Unduhan</string>
     <string name="settings">Setelan</string>
     <string name="hero_title">Unduh video atau audio</string>
-    <string name="supported_platforms">YouTube • Facebook • Instagram • X • TikTok</string>
+    <string name="supported_platforms">YouTube • Facebook • Instagram • X • TikTok • Vimeo • Reddit • SoundCloud • +</string>
     <string name="video_link">Tautan video</string>
     <string name="video_link_hint">Tempel tautan media publik</string>
     <string name="paste">Tempel</string>
@@ -121,4 +121,9 @@
     <string name="download_app">Unduh aplikasi</string>
     <string name="processing_media">Memproses file… %1$d%%</string>
     <string name="download_failed_user">Unduhan tidak dapat diselesaikan. Coba lagi atau pilih kualitas lain.</string>
+    <string name="error_unsupported_platform">Situs atau tautan ini belum didukung saat ini.</string>
+    <string name="error_private_or_login_required">Video ini bersifat pribadi atau memerlukan masuk akun.</string>
+    <string name="error_video_unavailable">Video ini tidak tersedia atau telah dihapus.</string>
+    <string name="error_video_too_long">Durasi video ini melebihi batas maksimum yang didukung.</string>
+    <string name="error_rate_limited">Terlalu banyak permintaan saat ini. Tunggu sebentar lalu coba lagi.</string>
 </resources>
