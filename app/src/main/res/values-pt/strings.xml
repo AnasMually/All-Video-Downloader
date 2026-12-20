@@ -126,4 +126,29 @@
     <string name="error_video_unavailable">Este vídeo está indisponível ou foi removido.</string>
     <string name="error_video_too_long">Este vídeo excede a duração máxima suportada.</string>
     <string name="error_rate_limited">Muitas solicitações no momento. Aguarde um instante e tente novamente.</string>
+
+    <string name="browser">Navegador</string>
+    <string name="browser_url_hint">Pesquisar ou inserir um URL</string>
+    <string name="browser_back">Voltar</string>
+    <string name="browser_forward">Avançar</string>
+    <string name="browser_reload">Recarregar</string>
+    <string name="browser_stop">Parar</string>
+    <string name="download_this_video">Baixar este vídeo</string>
+    <string name="sign_in_to_platform">Entrar em %1$s</string>
+    <string name="login_done_retry">Pronto, tentar novamente</string>
+    <string name="login_banner_message">Entre abaixo e toque em Pronto para voltar e buscar o vídeo.</string>
+    <string name="platform_accounts">Contas das plataformas</string>
+    <string name="platform_accounts_subtitle">Entre pelo navegador integrado para baixar vídeos privados ou com restrição de idade. As sessões ficam neste dispositivo e são enviadas apenas temporariamente durante o download.</string>
+    <string name="signed_in">Conectado</string>
+    <string name="not_signed_in">Desconectado</string>
+    <string name="sign_in">Entrar</string>
+    <string name="sign_out">Sair</string>
+    <string name="browser_login_cleared">Você saiu de %1$s.</string>
+    <string name="quick_quality_title">Qualidade rápida</string>
+    <string name="quick_quality_best">Melhor</string>
+    <string name="quick_quality_audio">Melhor áudio</string>
+    <string name="quick_quality_hint">Comece agora: se a qualidade escolhida não estiver disponível, a mais próxima será baixada automaticamente.</string>
+    <string name="loading_exact_qualities">Buscando qualidades exatas em segundo plano…</string>
+    <string name="start_download_now">Baixar agora</string>
+    <string name="error_bot_check_required">Esta plataforma exige verificação ou login para acessar este vídeo.</string>
 </resources>

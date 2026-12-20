@@ -126,4 +126,29 @@
     <string name="error_video_unavailable">此视频不可用或已被删除。</string>
     <string name="error_video_too_long">此视频时长超出了支持的最大限制。</string>
     <string name="error_rate_limited">当前请求过多，请稍后再试。</string>
+
+    <string name="browser">浏览器</string>
+    <string name="browser_url_hint">搜索或输入网址</string>
+    <string name="browser_back">后退</string>
+    <string name="browser_forward">前进</string>
+    <string name="browser_reload">刷新</string>
+    <string name="browser_stop">停止</string>
+    <string name="download_this_video">下载此视频</string>
+    <string name="sign_in_to_platform">登录 %1$s</string>
+    <string name="login_done_retry">完成，重试下载</string>
+    <string name="login_banner_message">在下方登录后点击“完成”，返回并获取视频。</string>
+    <string name="platform_accounts">平台账号</string>
+    <string name="platform_accounts_subtitle">通过内置浏览器登录以下载私密或有年龄限制的视频。登录状态仅保存在本机，仅在下载时临时发送。</string>
+    <string name="signed_in">已登录</string>
+    <string name="not_signed_in">未登录</string>
+    <string name="sign_in">登录</string>
+    <string name="sign_out">退出登录</string>
+    <string name="browser_login_cleared">已退出 %1$s。</string>
+    <string name="quick_quality_title">快速画质</string>
+    <string name="quick_quality_best">最佳</string>
+    <string name="quick_quality_audio">最佳音频</string>
+    <string name="quick_quality_hint">立即开始 — 若所选画质不可用，将自动下载最接近的画质。</string>
+    <string name="loading_exact_qualities">正在后台获取确切画质…</string>
+    <string name="start_download_now">立即下载</string>
+    <string name="error_bot_check_required">此平台需要验证或登录后才能访问该视频。</string>
 </resources>

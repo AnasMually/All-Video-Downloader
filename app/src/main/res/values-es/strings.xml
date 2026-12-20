@@ -126,4 +126,29 @@
     <string name="error_video_unavailable">Este video no está disponible o fue eliminado.</string>
     <string name="error_video_too_long">Este video supera la duración máxima permitida.</string>
     <string name="error_rate_limited">Demasiadas solicitudes en este momento. Espera un momento e inténtalo de nuevo.</string>
+
+    <string name="browser">Navegador</string>
+    <string name="browser_url_hint">Busca o introduce una URL</string>
+    <string name="browser_back">Atrás</string>
+    <string name="browser_forward">Adelante</string>
+    <string name="browser_reload">Recargar</string>
+    <string name="browser_stop">Detener</string>
+    <string name="download_this_video">Descargar este video</string>
+    <string name="sign_in_to_platform">Iniciar sesión en %1$s</string>
+    <string name="login_done_retry">Listo, reintentar</string>
+    <string name="login_banner_message">Inicia sesión abajo y luego pulsa Listo para volver y obtener el video.</string>
+    <string name="platform_accounts">Cuentas de plataformas</string>
+    <string name="platform_accounts_subtitle">Inicia sesión en el navegador integrado para descargar videos privados o con restricción de edad. La sesión permanece en este dispositivo y solo se envía temporalmente al descargar.</string>
+    <string name="signed_in">Sesión iniciada</string>
+    <string name="not_signed_in">Sin sesión</string>
+    <string name="sign_in">Iniciar sesión</string>
+    <string name="sign_out">Cerrar sesión</string>
+    <string name="browser_login_cleared">Sesión cerrada en %1$s.</string>
+    <string name="quick_quality_title">Calidad rápida</string>
+    <string name="quick_quality_best">Mejor</string>
+    <string name="quick_quality_audio">Mejor audio</string>
+    <string name="quick_quality_hint">Empieza ahora: si la calidad elegida no está disponible, se descargará la más cercana automáticamente.</string>
+    <string name="loading_exact_qualities">Obteniendo calidades exactas en segundo plano…</string>
+    <string name="start_download_now">Descargar ahora</string>
+    <string name="error_bot_check_required">Esta plataforma requiere verificación o inicio de sesión para acceder al video.</string>
 </resources>

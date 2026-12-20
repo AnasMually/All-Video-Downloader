@@ -11,7 +11,9 @@ import androidx.lifecycle.viewModelScope
 import com.anas_mugally.videodownloader.R
 import com.anas_mugally.videodownloader.VideoDownloaderApp
 import com.anas_mugally.videodownloader.data.ApiException
+import com.anas_mugally.videodownloader.data.LoginPlatform
 import com.anas_mugally.videodownloader.data.MyAppAd
+import com.anas_mugally.videodownloader.data.PlatformCookieManager
 import com.anas_mugally.videodownloader.domain.AppSettings
 import com.anas_mugally.videodownloader.domain.DownloadKind
 import com.anas_mugally.videodownloader.domain.DownloadStatus
@@ -19,11 +21,14 @@ import com.anas_mugally.videodownloader.domain.DownloadTask
 import com.anas_mugally.videodownloader.domain.FileNameMode
 import com.anas_mugally.videodownloader.domain.MediaFormat
 import com.anas_mugally.videodownloader.domain.MediaInfo
+import com.anas_mugally.videodownloader.domain.QuickQualityMatcher
+import com.anas_mugally.videodownloader.domain.QuickQualityPreset
 import com.anas_mugally.videodownloader.domain.ThemeMode
 import com.anas_mugally.videodownloader.domain.UrlTools
 import com.anas_mugally.videodownloader.download.DownloadController
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -35,6 +40,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 
 data class MainUiState(
     val url: String = "",
@@ -45,10 +51,15 @@ data class MainUiState(
     val selectedAudioFormatId: String? = null,
     val selectedAudioTrackId: String? = null,
     val selectedSubtitleId: String? = null,
+    val selectedQuickPresetId: String = QuickQualityPreset.P720.formatId,
+    val loginRequiredPlatform: LoginPlatform? = null,
+    val browserInitialUrl: String? = null,
+    val pendingRetryUrlAfterLogin: String? = null,
+    val signedInPlatforms: Set<LoginPlatform> = emptySet(),
     val error: String? = null,
 )
 
-data class UiEvent(@StringRes val message: Int)
+data class UiEvent(@StringRes val message: Int, val arg: String? = null)
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val app = application as VideoDownloaderApp
@@ -75,6 +86,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     )
     val engineState = api.state
 
+    init {
+        refreshSignedInPlatforms()
+    }
+
     fun setUrl(value: String) {
         analysisJob?.cancel()
         adsRepository.clearCurrent()
@@ -86,6 +101,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             selectedAudioFormatId = null,
             selectedAudioTrackId = null,
             selectedSubtitleId = null,
+            loginRequiredPlatform = null,
             error = null,
         )
     }
@@ -98,7 +114,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         analysisJob?.cancel()
         val url = UrlTools.extractHttpUrl(_state.value.url)
         if (url == null) {
-            _state.value = _state.value.copy(error = app.getString(R.string.invalid_url))
+            _state.value = _state.value.copy(error = app.getString(R.string.invalid_url), loginRequiredPlatform = null)
             return
         }
         analysisJob = viewModelScope.launch {
@@ -107,16 +123,26 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 url = url,
                 analyzing = true,
                 media = null,
+                loginRequiredPlatform = null,
                 error = null,
             )
             try {
-                val media = api.extract(url)
-                val video = media.formats.firstOrNull(MediaFormat::hasVideo)
-                val audio = media.formats
-                    .filter { it.hasAudio && !it.hasVideo }
-                    .maxByOrNull { it.audioBitrateKbps ?: 0 }
-                    ?: media.formats.firstOrNull { it.hasAudio && !it.hasVideo }
+                val cookiesNetscape = withContext(Dispatchers.IO) {
+                    PlatformCookieManager.exportNetscapeCookiesForUrl(url)
+                }
+                val media = api.extract(url, cookiesNetscape = cookiesNetscape)
+                val current = _state.value
+                val selectedPreset = QuickQualityMatcher.presetFromFormatId(current.selectedQuickPresetId)
+                val targetHeight = selectedPreset?.takeIf { it.kind == DownloadKind.VIDEO }?.targetHeight
+                val video = QuickQualityMatcher.match(media.formats, DownloadKind.VIDEO, targetHeight)
+                    ?: media.formats.firstOrNull(MediaFormat::hasVideo)
+                val audio = QuickQualityMatcher.match(media.formats, DownloadKind.AUDIO, null)
                     ?: media.formats.firstOrNull(MediaFormat::hasAudio)
+                val resolvedKind = when {
+                    current.selectedKind == DownloadKind.AUDIO && audio != null -> DownloadKind.AUDIO
+                    video != null -> DownloadKind.VIDEO
+                    else -> DownloadKind.AUDIO
+                }
                 val preferredTrack = media.audioTracks.firstOrNull { it.id == media.defaultAudioTrackId }
                     ?: media.audioTracks.firstOrNull { it.isOriginal }
                     ?: media.audioTracks.firstOrNull { it.isDefault }
@@ -124,18 +150,28 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _state.value = _state.value.copy(
                     analyzing = false,
                     media = media,
-                    selectedKind = if (video != null) DownloadKind.VIDEO else DownloadKind.AUDIO,
+                    selectedKind = resolvedKind,
                     selectedVideoFormatId = video?.formatId,
                     selectedAudioFormatId = audio?.formatId,
                     selectedAudioTrackId = preferredTrack?.id,
                     selectedSubtitleId = media.subtitles.firstOrNull()?.id,
+                    loginRequiredPlatform = null,
                 )
                 runCatching { adsRepository.loadNextAd() }
             } catch (error: Throwable) {
                 if (error is CancellationException) throw error
+                val loginPlatform = if (
+                    error is ApiException &&
+                    (error.code == "private_or_login_required" || error.code == "bot_check_required")
+                ) {
+                    PlatformCookieManager.platformForUrl(url)
+                } else {
+                    null
+                }
                 _state.value = _state.value.copy(
                     analyzing = false,
                     media = null,
+                    loginRequiredPlatform = loginPlatform,
                     error = userFacingError(error),
                 )
             }
@@ -144,6 +180,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun selectKind(kind: DownloadKind) {
         _state.value = _state.value.copy(selectedKind = kind)
+    }
+
+    fun selectQuickPreset(preset: QuickQualityPreset) {
+        _state.value = _state.value.copy(
+            selectedQuickPresetId = preset.formatId,
+            selectedKind = preset.kind,
+        )
     }
 
     fun selectFormat(formatId: String) {
@@ -156,6 +199,51 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun selectAudioTrack(trackId: String) {
         if (_state.value.media?.audioTracks?.any { it.id == trackId } == true) {
             _state.value = _state.value.copy(selectedAudioTrackId = trackId)
+        }
+    }
+
+    fun openBrowserForLogin(platform: LoginPlatform, pendingVideoUrl: String? = null) {
+        _state.value = _state.value.copy(
+            browserInitialUrl = platform.loginUrl,
+            pendingRetryUrlAfterLogin = pendingVideoUrl?.takeIf(String::isNotBlank),
+        )
+    }
+
+    fun openBrowserUrl(url: String, pendingVideoUrl: String? = null) {
+        _state.value = _state.value.copy(
+            browserInitialUrl = url.takeIf(String::isNotBlank),
+            pendingRetryUrlAfterLogin = pendingVideoUrl?.takeIf(String::isNotBlank),
+        )
+    }
+
+    fun completeLoginAndRetry(videoUrl: String) {
+        PlatformCookieManager.flush()
+        refreshSignedInPlatforms()
+        _state.value = _state.value.copy(pendingRetryUrlAfterLogin = null)
+        setUrl(videoUrl)
+        analyze()
+    }
+
+    fun openUrlFromBrowser(url: String) {
+        PlatformCookieManager.flush()
+        refreshSignedInPlatforms()
+        setUrl(url)
+        analyze()
+    }
+
+    fun refreshSignedInPlatforms() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val signedIn = runCatching { PlatformCookieManager.signedInPlatforms() }.getOrDefault(emptySet())
+            _state.value = _state.value.copy(signedInPlatforms = signedIn)
+        }
+    }
+
+    fun clearPlatformSession(platform: LoginPlatform) {
+        viewModelScope.launch(Dispatchers.IO) {
+            PlatformCookieManager.clearPlatformCookies(platform)
+            val signedIn = runCatching { PlatformCookieManager.signedInPlatforms() }.getOrDefault(emptySet())
+            _state.value = _state.value.copy(signedInPlatforms = signedIn)
+            _events.emit(UiEvent(R.string.browser_login_cleared, platform.displayName))
         }
     }
 
@@ -266,6 +354,65 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun enqueueQuickPresetDownload() {
+        val current = _state.value
+        if (current.media != null) {
+            enqueueSelectedDownload()
+            return
+        }
+        val url = UrlTools.extractHttpUrl(current.url)
+        if (url == null) {
+            _state.value = current.copy(error = app.getString(R.string.invalid_url), loginRequiredPlatform = null)
+            return
+        }
+        val preset = if (current.selectedKind == DownloadKind.AUDIO) {
+            QuickQualityPreset.AUDIO_BEST
+        } else {
+            QuickQualityMatcher.presetFromFormatId(current.selectedQuickPresetId)
+                ?.takeIf { it.kind == DownloadKind.VIDEO }
+                ?: QuickQualityPreset.P720
+        }
+        viewModelScope.launch {
+            val task = enqueueMutex.withLock {
+                val duplicate = repository.tasks.first().any { existing ->
+                    (existing.isActive || existing.status == DownloadStatus.PAUSED) &&
+                        existing.sourceUrl == url &&
+                        existing.formatId == preset.formatId &&
+                        existing.kind == preset.kind
+                }
+                if (duplicate) return@withLock null
+
+                val currentSettings = repository.settings.first()
+                DownloadTask(
+                    id = UUID.randomUUID().toString(),
+                    mediaId = null,
+                    sourceUrl = url,
+                    title = UrlTools.quickTitleFromUrl(url),
+                    thumbnailUrl = null,
+                    formatId = preset.formatId,
+                    formatLabel = preset.defaultLabel,
+                    formatHasAudio = true,
+                    kind = preset.kind,
+                    fileNameMode = currentSettings.fileNameMode,
+                ).also { repository.upsertTask(it) }
+            }
+            if (task == null) {
+                _events.emit(UiEvent(R.string.download_already_queued))
+                return@launch
+            }
+            try {
+                DownloadController.enqueue(app, task.id)
+                _events.emit(UiEvent(R.string.download_added_to_queue))
+            } catch (error: Throwable) {
+                if (error is CancellationException) throw error
+                repository.updateTask(task.id) { saved ->
+                    saved.copy(status = DownloadStatus.FAILED, error = app.getString(R.string.download_failed_user))
+                }
+                _events.emit(UiEvent(R.string.download_failed))
+            }
+        }
+    }
+
     fun pause(taskId: String) = DownloadController.pause(app, taskId)
     fun resume(taskId: String) = DownloadController.resume(app, taskId)
     fun retry(taskId: String) = DownloadController.retry(app, taskId)
@@ -306,6 +453,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             return when (error.code) {
                 "unsupported_platform" -> app.getString(R.string.error_unsupported_platform)
                 "private_or_login_required" -> app.getString(R.string.error_private_or_login_required)
+                "bot_check_required" -> app.getString(R.string.error_bot_check_required)
                 "video_unavailable" -> app.getString(R.string.error_video_unavailable)
                 "video_too_long" -> app.getString(R.string.error_video_too_long)
                 "rate_limited" -> app.getString(R.string.error_rate_limited)

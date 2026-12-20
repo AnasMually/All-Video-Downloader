@@ -126,4 +126,29 @@
     <string name="error_video_unavailable">यह वीडियो उपलब्ध नहीं है या हटा दिया गया है।</string>
     <string name="error_video_too_long">इस वीडियो की अवधि अधिकतम सीमा से अधिक है।</string>
     <string name="error_rate_limited">अभी बहुत अधिक अनुरोध हो रहे हैं। कृपया थोड़ी देर बाद फिर प्रयास करें।</string>
+
+    <string name="browser">ब्राउज़र</string>
+    <string name="browser_url_hint">खोजें या वेबसाइट लिंक दर्ज करें</string>
+    <string name="browser_back">पीछे</string>
+    <string name="browser_forward">आगे</string>
+    <string name="browser_reload">रीलोड</string>
+    <string name="browser_stop">रोकें</string>
+    <string name="download_this_video">यह वीडियो डाउनलोड करें</string>
+    <string name="sign_in_to_platform">%1$s में साइन इन करें</string>
+    <string name="login_done_retry">हो गया, फिर कोशिश करें</string>
+    <string name="login_banner_message">नीचे साइन इन करें, फिर वापस लौटने और वीडियो लाने के लिए हो गया दबाएँ।</string>
+    <string name="platform_accounts">प्लेटफ़ॉर्म खाते</string>
+    <string name="platform_accounts_subtitle">निजी या आयु-प्रतिबंधित वीडियो डाउनलोड करने के लिए इन-बिल्ट ब्राउज़र में साइन इन करें। सत्र इसी डिवाइस पर रहता है और केवल डाउनलोड के समय अस्थायी रूप से भेजा जाता है।</string>
+    <string name="signed_in">साइन इन है</string>
+    <string name="not_signed_in">साइन इन नहीं है</string>
+    <string name="sign_in">साइन इन</string>
+    <string name="sign_out">साइन आउट</string>
+    <string name="browser_login_cleared">%1$s से साइन आउट हो गया।</string>
+    <string name="quick_quality_title">त्वरित गुणवत्ता</string>
+    <string name="quick_quality_best">सर्वोत्तम</string>
+    <string name="quick_quality_audio">सर्वोत्तम ऑडियो</string>
+    <string name="quick_quality_hint">अभी शुरू करें — यदि चुनी गई गुणवत्ता उपलब्ध नहीं है, तो निकटतम गुणवत्ता अपने आप डाउनलोड होगी।</string>
+    <string name="loading_exact_qualities">पृष्ठभूमि में सटीक गुणवत्ता लाई जा रही है…</string>
+    <string name="start_download_now">अभी डाउनलोड करें</string>
+    <string name="error_bot_check_required">इस वीडियो को देखने के लिए सत्यापन या साइन इन आवश्यक है।</string>
 </resources>

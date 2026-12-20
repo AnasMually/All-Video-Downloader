@@ -126,4 +126,29 @@
     <string name="error_video_unavailable">Cette vidéo est indisponible ou a été supprimée.</string>
     <string name="error_video_too_long">Cette vidéo dépasse la durée maximale autorisée.</string>
     <string name="error_rate_limited">Trop de requêtes pour le moment. Patientez un instant et réessayez.</string>
+
+    <string name="browser">Navigateur</string>
+    <string name="browser_url_hint">Rechercher ou saisir une URL</string>
+    <string name="browser_back">Retour</string>
+    <string name="browser_forward">Avancer</string>
+    <string name="browser_reload">Actualiser</string>
+    <string name="browser_stop">Arrêter</string>
+    <string name="download_this_video">Télécharger cette vidéo</string>
+    <string name="sign_in_to_platform">Se connecter à %1$s</string>
+    <string name="login_done_retry">Terminé, réessayer</string>
+    <string name="login_banner_message">Connectez-vous ci-dessous puis appuyez sur Terminé pour revenir et récupérer la vidéo.</string>
+    <string name="platform_accounts">Comptes des plateformes</string>
+    <string name="platform_accounts_subtitle">Connectez-vous via le navigateur intégré pour télécharger des vidéos privées ou soumises à une limite d\'âge. Les sessions restent sur cet appareil et sont envoyées temporairement lors du téléchargement.</string>
+    <string name="signed_in">Connecté</string>
+    <string name="not_signed_in">Non connecté</string>
+    <string name="sign_in">Connexion</string>
+    <string name="sign_out">Déconnexion</string>
+    <string name="browser_login_cleared">Déconnecté de %1$s.</string>
+    <string name="quick_quality_title">Qualité rapide</string>
+    <string name="quick_quality_best">Meilleure</string>
+    <string name="quick_quality_audio">Meilleur audio</string>
+    <string name="quick_quality_hint">Démarrez maintenant : si la qualité choisie n\'est pas disponible, la plus proche est téléchargée automatiquement.</string>
+    <string name="loading_exact_qualities">Récupération des qualités exactes en arrière-plan…</string>
+    <string name="start_download_now">Télécharger maintenant</string>
+    <string name="error_bot_check_required">Cette plateforme exige une vérification ou une connexion pour accéder à cette vidéo.</string>
 </resources>

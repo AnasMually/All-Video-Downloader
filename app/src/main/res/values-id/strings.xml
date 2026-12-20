@@ -126,4 +126,29 @@
     <string name="error_video_unavailable">Video ini tidak tersedia atau telah dihapus.</string>
     <string name="error_video_too_long">Durasi video ini melebihi batas maksimum yang didukung.</string>
     <string name="error_rate_limited">Terlalu banyak permintaan saat ini. Tunggu sebentar lalu coba lagi.</string>
+
+    <string name="browser">Peramban</string>
+    <string name="browser_url_hint">Cari atau masukkan URL situs</string>
+    <string name="browser_back">Kembali</string>
+    <string name="browser_forward">Maju</string>
+    <string name="browser_reload">Muat ulang</string>
+    <string name="browser_stop">Hentikan</string>
+    <string name="download_this_video">Unduh video ini</string>
+    <string name="sign_in_to_platform">Masuk ke %1$s</string>
+    <string name="login_done_retry">Selesai, coba lagi</string>
+    <string name="login_banner_message">Masuk di bawah ini, lalu ketuk Selesai untuk kembali dan mengambil video.</string>
+    <string name="platform_accounts">Akun platform</string>
+    <string name="platform_accounts_subtitle">Masuk melalui peramban bawaan untuk mengunduh video privat atau terbatas usia. Sesi tetap di perangkat ini dan hanya dikirim sementara saat mengunduh.</string>
+    <string name="signed_in">Sudah masuk</string>
+    <string name="not_signed_in">Belum masuk</string>
+    <string name="sign_in">Masuk</string>
+    <string name="sign_out">Keluar</string>
+    <string name="browser_login_cleared">Keluar dari %1$s.</string>
+    <string name="quick_quality_title">Kualitas cepat</string>
+    <string name="quick_quality_best">Terbaik</string>
+    <string name="quick_quality_audio">Audio terbaik</string>
+    <string name="quick_quality_hint">Mulai sekarang — jika kualitas pilihan tidak tersedia, kualitas terdekat akan diunduh otomatis.</string>
+    <string name="loading_exact_qualities">Mengambil kualitas sebenarnya di latar belakang…</string>
+    <string name="start_download_now">Unduh sekarang</string>
+    <string name="error_bot_check_required">Platform ini memerlukan verifikasi atau masuk untuk mengakses video ini.</string>
 </resources>

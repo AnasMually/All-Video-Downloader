@@ -15,6 +15,7 @@ import com.anas_mugally.videodownloader.VideoDownloaderApp
 import com.anas_mugally.videodownloader.data.ApiException
 import com.anas_mugally.videodownloader.data.AppRepository
 import com.anas_mugally.videodownloader.data.MediaStream
+import com.anas_mugally.videodownloader.data.PlatformCookieManager
 import com.anas_mugally.videodownloader.data.ResolvedDownload
 import com.anas_mugally.videodownloader.data.VideoFlowApi
 import com.anas_mugally.videodownloader.domain.AppSettings
@@ -22,6 +23,7 @@ import com.anas_mugally.videodownloader.domain.DownloadFormatTools
 import com.anas_mugally.videodownloader.domain.DownloadKind
 import com.anas_mugally.videodownloader.domain.DownloadStatus
 import com.anas_mugally.videodownloader.domain.DownloadTask
+import com.anas_mugally.videodownloader.domain.QuickQualityMatcher
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
@@ -340,21 +342,88 @@ class DownloadService : Service() {
     }
 
     private suspend fun createFinalMediaWithRecovery(task: DownloadTask, directory: File): File {
+        val cookiesNetscape = PlatformCookieManager.exportNetscapeCookiesForUrl(task.sourceUrl)
+        var activeTask = task
         var firstError: Throwable? = null
         repeat(2) { attempt ->
             try {
-                val resolved = api.resolve(task.sourceUrl, task.formatId)
-                return createFinalMedia(task, resolved, directory)
+                if (QuickQualityMatcher.isAutoFormatId(activeTask.formatId)) {
+                    val preset = QuickQualityMatcher.presetFromFormatId(activeTask.formatId)
+                    val media = api.extract(
+                        rawUrl = activeTask.sourceUrl,
+                        cookiesNetscape = cookiesNetscape,
+                        forceRefresh = attempt > 0,
+                    )
+                    val matched = QuickQualityMatcher.match(
+                        formats = media.formats,
+                        kind = activeTask.kind,
+                        targetHeight = preset?.targetHeight,
+                    ) ?: throw ApiException("no_matching_format")
+                    val selectedTrack = media.audioTracks.firstOrNull {
+                        it.id == media.defaultAudioTrackId
+                    } ?: media.audioTracks.firstOrNull { it.isOriginal }
+                        ?: media.audioTracks.firstOrNull { it.isDefault }
+                        ?: media.audioTracks.firstOrNull()
+                    val encodeTrack = media.audioTracks.size > 1 &&
+                        selectedTrack != null &&
+                        (matched.requiresMerge || activeTask.kind == DownloadKind.AUDIO)
+                    val resolvedTrackId = if (encodeTrack) selectedTrack?.id else null
+                    val resolvedTrackLabel = if (encodeTrack) selectedTrack?.label else null
+                    val resolvedFormatId = if (resolvedTrackId != null) {
+                        "${matched.formatId}@@$resolvedTrackId"
+                    } else {
+                        matched.formatId
+                    }
+                    activeTask = activeTask.copy(
+                        mediaId = media.id ?: activeTask.mediaId,
+                        title = media.title.ifBlank { activeTask.title },
+                        thumbnailUrl = media.thumbnailUrl ?: activeTask.thumbnailUrl,
+                        formatId = resolvedFormatId,
+                        formatLabel = matched.label,
+                        formatHasAudio = matched.hasAudio,
+                        audioTrackId = resolvedTrackId,
+                        audioTrackLabel = resolvedTrackLabel,
+                    )
+                    repository.updateTask(activeTask.id) { current ->
+                        current.copy(
+                            mediaId = activeTask.mediaId,
+                            title = activeTask.title,
+                            thumbnailUrl = activeTask.thumbnailUrl,
+                            formatId = activeTask.formatId,
+                            formatLabel = activeTask.formatLabel,
+                            formatHasAudio = activeTask.formatHasAudio,
+                            audioTrackId = activeTask.audioTrackId,
+                            audioTrackLabel = activeTask.audioTrackLabel,
+                        )
+                    }
+                    repository.task(activeTask.id)?.let(::showActiveNotification)
+                }
+                val resolved = if (attempt == 0) {
+                    api.getCachedResolution(activeTask.sourceUrl, activeTask.formatId, cookiesNetscape)
+                        ?: api.resolve(
+                            sourceUrl = activeTask.sourceUrl,
+                            downloadId = activeTask.formatId,
+                            cookiesNetscape = cookiesNetscape,
+                        )
+                } else {
+                    api.resolve(
+                        sourceUrl = activeTask.sourceUrl,
+                        downloadId = activeTask.formatId,
+                        cookiesNetscape = cookiesNetscape,
+                        forceRefresh = true,
+                    )
+                }
+                return createFinalMedia(activeTask, resolved, directory)
             } catch (error: Throwable) {
                 if (error is CancellationException || error is MediaProcessingStoppedException || requestedStops.containsKey(task.id)) {
                     throw error
                 }
                 if (attempt == 0) {
                     firstError = error
-                    if (shouldAttemptServerFallback(error)) {
+                    if (!QuickQualityMatcher.isAutoFormatId(activeTask.formatId) && shouldAttemptServerFallback(error)) {
                         cleanDirectoryForFallback(directory)
                         val serverResult = runCatching {
-                            downloadViaServerFallback(task, directory)
+                            downloadViaServerFallback(activeTask, directory, cookiesNetscape)
                         }
                         serverResult.onSuccess { return it }
                         serverResult.onFailure { fallbackError ->
@@ -390,13 +459,18 @@ class DownloadService : Service() {
         }
     }
 
-    private suspend fun downloadViaServerFallback(task: DownloadTask, directory: File): File {
+    private suspend fun downloadViaServerFallback(
+        task: DownloadTask,
+        directory: File,
+        cookiesNetscape: String? = null,
+    ): File {
         throwIfStopRequested(task.id)
         updateProgress(task.id, 1, speedBytesPerSecond = 0L, etaSeconds = 0L)
         val started = api.startServerDownload(
             sourceUrl = task.sourceUrl,
             downloadId = task.formatId,
             title = task.title,
+            cookiesNetscape = cookiesNetscape,
         )
         var latestJob = started
         val deadlineMs = System.currentTimeMillis() + SERVER_FALLBACK_TIMEOUT_MS
@@ -1061,6 +1135,19 @@ class DownloadService : Service() {
                 }
             }
         var currentUrl = stream.url.trim()
+        if (cookies.isEmpty()) {
+            PlatformCookieManager.getCookieHeaderForUrl(currentUrl)
+                ?.split(';')
+                ?.forEach { part ->
+                    val trimmed = part.trim()
+                    val eq = trimmed.indexOf('=')
+                    if (eq > 0) {
+                        val k = trimmed.substring(0, eq).trim()
+                        val v = trimmed.substring(eq + 1).trim()
+                        if (k.isNotEmpty()) cookies[k] = v
+                    }
+                }
+        }
         val rangeValue = rangeStart?.let { start ->
             val suffix = rangeEnd?.let { "-$it" } ?: "-"
             "bytes=$start$suffix"

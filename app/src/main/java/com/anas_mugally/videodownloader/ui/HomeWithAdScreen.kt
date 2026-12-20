@@ -9,8 +9,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.anas_mugally.videodownloader.data.EngineState
+import com.anas_mugally.videodownloader.data.LoginPlatform
 import com.anas_mugally.videodownloader.data.MyAppAd
 import com.anas_mugally.videodownloader.domain.DownloadKind
+import com.anas_mugally.videodownloader.domain.QuickQualityPreset
 
 @Composable
 fun HomeWithAdScreen(
@@ -21,6 +23,9 @@ fun HomeWithAdScreen(
     onUrlChange: (String) -> Unit,
     onAnalyze: () -> Unit,
     onKindSelected: (DownloadKind) -> Unit,
+    onQuickPresetSelected: (QuickQualityPreset) -> Unit,
+    onQuickDownload: () -> Unit,
+    onSignInToPlatform: (LoginPlatform) -> Unit,
     onFormatSelected: (String) -> Unit,
     onAudioTrackSelected: (String) -> Unit,
     onSubtitleSelected: (String) -> Unit,
@@ -46,6 +51,9 @@ fun HomeWithAdScreen(
             onUrlChange = onUrlChange,
             onAnalyze = onAnalyze,
             onKindSelected = onKindSelected,
+            onQuickPresetSelected = onQuickPresetSelected,
+            onQuickDownload = onQuickDownload,
+            onSignInToPlatform = onSignInToPlatform,
             onFormatSelected = onFormatSelected,
             onAudioTrackSelected = onAudioTrackSelected,
             onSubtitleSelected = onSubtitleSelected,

@@ -54,6 +54,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
+import com.anas_mugally.videodownloader.MainActivity
 import com.anas_mugally.videodownloader.R
 import com.anas_mugally.videodownloader.domain.DownloadKind
 import com.anas_mugally.videodownloader.domain.MediaFormat
@@ -76,7 +77,7 @@ fun SharedLinkSheet(
     ) {
         if (enqueueAfterPermission) {
             enqueueAfterPermission = false
-            viewModel.enqueueSelectedDownload()
+            viewModel.enqueueQuickPresetDownload()
         }
     }
 
@@ -86,7 +87,12 @@ fun SharedLinkSheet(
     }
     LaunchedEffect(viewModel) {
         viewModel.events.collectLatest { event ->
-            Toast.makeText(context, context.getString(event.message), Toast.LENGTH_SHORT).show()
+            val message = if (event.arg != null) {
+                context.getString(event.message, event.arg)
+            } else {
+                context.getString(event.message)
+            }
+            Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
             if (event.message == R.string.download_added_to_queue || event.message == R.string.download_already_queued) {
                 onDismiss()
             }
@@ -100,7 +106,7 @@ fun SharedLinkSheet(
             enqueueAfterPermission = true
             notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
         } else {
-            viewModel.enqueueSelectedDownload()
+            viewModel.enqueueQuickPresetDownload()
         }
     }
 
@@ -156,17 +162,13 @@ fun SharedLinkSheet(
 
                 HorizontalDivider()
 
-                if (state.analyzing) {
-                    Box(
-                        modifier = Modifier.fillMaxWidth().height(150.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            CircularProgressIndicator()
-                            Spacer(Modifier.height(12.dp))
-                            Text(stringResource(R.string.analyzing_link))
-                        }
-                    }
+                if (state.analyzing && media == null) {
+                    QuickQualitySelector(
+                        selectedKind = state.selectedKind,
+                        selectedPresetId = state.selectedQuickPresetId,
+                        onKindSelected = viewModel::selectKind,
+                        onPresetSelected = viewModel::selectQuickPreset,
+                    )
                 }
 
                 state.error?.let { error ->
@@ -174,9 +176,37 @@ fun SharedLinkSheet(
                         Row(modifier = Modifier.padding(14.dp), verticalAlignment = Alignment.Top) {
                             Icon(painterResource(R.drawable.ic_error), contentDescription = null)
                             Spacer(Modifier.width(10.dp))
-                            Column(Modifier.weight(1f)) {
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Text(error, color = MaterialTheme.colorScheme.onErrorContainer)
-                                TextButton(onClick = viewModel::analyze) { Text(stringResource(R.string.retry)) }
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    TextButton(onClick = viewModel::analyze) { Text(stringResource(R.string.retry)) }
+                                    state.loginRequiredPlatform?.let { platform ->
+                                        Button(
+                                            onClick = {
+                                                val intent = Intent(context, MainActivity::class.java).apply {
+                                                    putExtra(MainActivity.EXTRA_SCREEN, MainActivity.SCREEN_BROWSER)
+                                                    putExtra(MainActivity.EXTRA_BROWSER_URL, platform.loginUrl)
+                                                    putExtra(MainActivity.EXTRA_PENDING_VIDEO_URL, state.url)
+                                                    addFlags(
+                                                        Intent.FLAG_ACTIVITY_NEW_TASK or
+                                                            Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                                                            Intent.FLAG_ACTIVITY_SINGLE_TOP,
+                                                    )
+                                                }
+                                                context.startActivity(intent)
+                                                onDismiss()
+                                            },
+                                        ) {
+                                            Icon(
+                                                painterResource(R.drawable.ic_login),
+                                                contentDescription = null,
+                                                modifier = Modifier.size(18.dp),
+                                            )
+                                            Spacer(Modifier.width(6.dp))
+                                            Text(stringResource(R.string.sign_in_to_platform, platform.displayName))
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -293,11 +323,11 @@ fun SharedLinkSheet(
 
             // Fixed action area: quality/audio/subtitle lists scroll above it, but the
             // primary download action remains reachable at the bottom of the share window.
-            if (media != null) {
+            if (media != null || (state.analyzing && state.url.isNotBlank())) {
                 HorizontalDivider()
                 Button(
                     onClick = requestDownload,
-                    enabled = selectedFormat != null,
+                    enabled = if (media != null) selectedFormat != null else state.url.isNotBlank(),
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 20.dp, vertical = 12.dp)
@@ -306,7 +336,11 @@ fun SharedLinkSheet(
                 ) {
                     Icon(painterResource(R.drawable.ic_download), contentDescription = null)
                     Spacer(Modifier.width(8.dp))
-                    Text(stringResource(R.string.start_download))
+                    Text(
+                        stringResource(
+                            if (media != null) R.string.start_download else R.string.start_download_now,
+                        ),
+                    )
                 }
             }
         }

@@ -126,4 +126,29 @@
     <string name="error_video_unavailable">Это видео недоступно или было удалено.</string>
     <string name="error_video_too_long">Длительность этого видео превышает допустимый предел.</string>
     <string name="error_rate_limited">Слишком много запросов прямо сейчас. Подождите немного и повторите попытку.</string>
+
+    <string name="browser">Браузер</string>
+    <string name="browser_url_hint">Поиск или ввод URL сайта</string>
+    <string name="browser_back">Назад</string>
+    <string name="browser_forward">Вперёд</string>
+    <string name="browser_reload">Обновить</string>
+    <string name="browser_stop">Стоп</string>
+    <string name="download_this_video">Скачать это видео</string>
+    <string name="sign_in_to_platform">Войти в %1$s</string>
+    <string name="login_done_retry">Готово, повторить</string>
+    <string name="login_banner_message">Войдите ниже, затем нажмите «Готово», чтобы вернуться и загрузить видео.</string>
+    <string name="platform_accounts">Аккаунты платформ</string>
+    <string name="platform_accounts_subtitle">Войдите через встроенный браузер, чтобы скачивать приватные или возрастные видео. Сессия хранится только на устройстве и передаётся временно при загрузке.</string>
+    <string name="signed_in">Выполнен вход</string>
+    <string name="not_signed_in">Вход не выполнен</string>
+    <string name="sign_in">Войти</string>
+    <string name="sign_out">Выйти</string>
+    <string name="browser_login_cleared">Выход из %1$s выполнен.</string>
+    <string name="quick_quality_title">Быстрое качество</string>
+    <string name="quick_quality_best">Лучшее</string>
+    <string name="quick_quality_audio">Лучший звук</string>
+    <string name="quick_quality_hint">Начните сейчас: если выбранного качества нет, автоматически загрузится ближайшее.</string>
+    <string name="loading_exact_qualities">Получение точных вариантов качества в фоне…</string>
+    <string name="start_download_now">Скачать сейчас</string>
+    <string name="error_bot_check_required">Платформа требует проверку или вход для доступа к этому видео.</string>
 </resources>

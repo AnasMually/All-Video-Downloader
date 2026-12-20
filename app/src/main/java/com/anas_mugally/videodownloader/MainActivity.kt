@@ -63,6 +63,8 @@ class MainActivity : ComponentActivity() {
             screen = getStringExtra(EXTRA_SCREEN),
             taskId = getStringExtra(EXTRA_TASK_ID),
             play = getBooleanExtra(EXTRA_PLAY, false),
+            browserUrl = getStringExtra(EXTRA_BROWSER_URL),
+            pendingVideoUrl = getStringExtra(EXTRA_PENDING_VIDEO_URL),
             sequence = sequence,
         )
     }
@@ -71,6 +73,9 @@ class MainActivity : ComponentActivity() {
         const val EXTRA_SCREEN = "open_screen"
         const val EXTRA_TASK_ID = "open_task_id"
         const val EXTRA_PLAY = "play_download"
+        const val EXTRA_BROWSER_URL = "open_browser_url"
+        const val EXTRA_PENDING_VIDEO_URL = "pending_video_url"
         const val SCREEN_DOWNLOADS = "downloads"
+        const val SCREEN_BROWSER = "browser"
     }
 }

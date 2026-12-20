@@ -11,6 +11,7 @@ import java.io.InputStreamReader
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -105,8 +106,13 @@ data class ServerDownloadJob(
 class ApiException(val code: String) : IllegalStateException(code)
 
 class VideoFlowApi {
+    private data class CachedMedia(val media: MediaInfo, val cachedAtMs: Long)
+    private data class CachedResolution(val resolved: ResolvedDownload, val cachedAtMs: Long)
+
     private val _state = MutableStateFlow(EngineState())
     val state = _state.asStateFlow()
+    private val extractCache = ConcurrentHashMap<String, CachedMedia>()
+    private val resolvedCache = ConcurrentHashMap<String, CachedResolution>()
 
     suspend fun refreshHealth() {
         _state.value = EngineState(initializing = true)
@@ -125,20 +131,51 @@ class VideoFlowApi {
             .onFailure { error -> _state.value = EngineState(error = error.message ?: "api_unavailable") }
     }
 
-    suspend fun extract(rawUrl: String): MediaInfo = withContext(Dispatchers.IO) {
+    suspend fun extract(
+        rawUrl: String,
+        cookiesNetscape: String? = null,
+        forceRefresh: Boolean = false,
+    ): MediaInfo = withContext(Dispatchers.IO) {
         val url = UrlTools.extractHttpUrl(rawUrl) ?: throw IllegalArgumentException("Invalid web link")
-        val root = requestJson(
-            "extract.php",
-            body = JSONObject()
-                .put("url", url)
-                .put("adaptive_client", true),
-        )
-        parseMediaInfo(url, root)
+        val cookieHash = cookieFingerprint(cookiesNetscape)
+        val cacheKey = "$url|$cookieHash"
+        if (!forceRefresh) {
+            val cached = extractCache[cacheKey]
+            if (cached != null && (System.currentTimeMillis() - cached.cachedAtMs) <= CACHE_TTL_MS) {
+                return@withContext cached.media
+            }
+        }
+        val body = JSONObject()
+            .put("url", url)
+            .put("adaptive_client", true)
+        if (!cookiesNetscape.isNullOrBlank()) body.put("cookies", cookiesNetscape)
+        if (forceRefresh) body.put("force_refresh", true)
+        val root = requestJson("extract.php", body = body)
+        val media = parseMediaInfo(url, root, cookieHash)
+        extractCache[cacheKey] = CachedMedia(media, System.currentTimeMillis())
+        media
     }
 
-    internal fun parseMediaInfo(url: String, root: JSONObject): MediaInfo {
+    fun getCachedResolution(
+        sourceUrl: String,
+        downloadId: String,
+        cookiesNetscape: String? = null,
+    ): ResolvedDownload? {
+        if (downloadId.contains("@@")) return null
+        val url = UrlTools.extractHttpUrl(sourceUrl) ?: sourceUrl.trim()
+        val key = "$url|$downloadId|${cookieFingerprint(cookiesNetscape)}"
+        val entry = resolvedCache[key] ?: return null
+        if ((System.currentTimeMillis() - entry.cachedAtMs) > CACHE_TTL_MS) {
+            resolvedCache.remove(key)
+            return null
+        }
+        return entry.resolved
+    }
+
+    internal fun parseMediaInfo(url: String, root: JSONObject, cookieHash: String = "anon"): MediaInfo {
         val video = root.getJSONObject("video")
         val downloads = video.optJSONArray("downloads")
+        val now = System.currentTimeMillis()
         val formats = buildList {
             if (downloads != null) {
                 for (index in 0 until downloads.length()) {
@@ -148,6 +185,17 @@ class VideoFlowApi {
                     val requiresMerge = item.optBoolean("requires_merge", false)
                     val audioBitrate = item.optDouble("audio_bitrate_kbps", 0.0).takeIf { it > 0 }?.toInt()
                         ?: item.optDouble("bitrate_kbps", 0.0).takeIf { kind == "audio" && it > 0 }?.toInt()
+                    runCatching { parseDownload(item) }.getOrNull()?.let { parsed ->
+                        val hasDirectMedia = (parsed.requiresMerge && parsed.video != null && parsed.audio != null) ||
+                            (!parsed.requiresMerge && parsed.stream != null)
+                        val needsAdaptiveSwap = item.has("adaptive_stream")
+                        val needsFragments = listOfNotNull(parsed.stream, parsed.video, parsed.audio).any {
+                            it.isAdaptiveManifest && it.fragments.isEmpty()
+                        }
+                        if (hasDirectMedia && !needsAdaptiveSwap && !needsFragments) {
+                            resolvedCache["$url|$id|$cookieHash"] = CachedResolution(parsed, now)
+                        }
+                    }
                     add(
                         MediaFormat(
                             formatId = id,
@@ -227,6 +275,8 @@ class VideoFlowApi {
         sourceUrl: String,
         downloadId: String,
         audioTrackId: String? = null,
+        cookiesNetscape: String? = null,
+        forceRefresh: Boolean = false,
     ): ResolvedDownload = withContext(Dispatchers.IO) {
         val encoded = downloadId.split("@@", limit = 2)
         val actualDownloadId = encoded.first()
@@ -237,6 +287,8 @@ class VideoFlowApi {
             .put("download_id", actualDownloadId)
             .put("adaptive_client", true)
         if (actualAudioTrackId != null) body.put("audio_track_id", actualAudioTrackId)
+        if (!cookiesNetscape.isNullOrBlank()) body.put("cookies", cookiesNetscape)
+        if (forceRefresh) body.put("force_refresh", true)
         val root = requestJson("resolve.php", body = body)
         parseDownload(root.getJSONObject("download"))
     }
@@ -263,6 +315,7 @@ class VideoFlowApi {
         sourceUrl: String,
         downloadId: String,
         title: String? = null,
+        cookiesNetscape: String? = null,
     ): ServerDownloadJob = withContext(Dispatchers.IO) {
         val encoded = downloadId.split("@@", limit = 2)
         val actualDownloadId = encoded.first()
@@ -272,6 +325,7 @@ class VideoFlowApi {
             .put("download_id", actualDownloadId)
         if (actualAudioTrackId != null) body.put("audio_track_id", actualAudioTrackId)
         if (!title.isNullOrBlank()) body.put("title", title)
+        if (!cookiesNetscape.isNullOrBlank()) body.put("cookies", cookiesNetscape)
         val root = requestJson("web-download.php", body = body)
         parseServerDownloadJob(root)
     }
@@ -401,5 +455,15 @@ class VideoFlowApi {
         } finally {
             connection.disconnect()
         }
+    }
+
+    private fun cookieFingerprint(cookiesNetscape: String?): String {
+        val clean = cookiesNetscape?.trim().orEmpty()
+        if (clean.isEmpty()) return "anon"
+        return clean.hashCode().toUInt().toString(16)
+    }
+
+    companion object {
+        private const val CACHE_TTL_MS = 150_000L
     }
 }

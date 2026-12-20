@@ -126,4 +126,29 @@
     <string name="error_video_unavailable">This video is unavailable or has been removed.</string>
     <string name="error_video_too_long">This video exceeds the maximum supported duration.</string>
     <string name="error_rate_limited">Too many requests right now. Please wait a moment and try again.</string>
+
+    <string name="browser">Browser</string>
+    <string name="browser_url_hint">Search or enter a website URL</string>
+    <string name="browser_back">Back</string>
+    <string name="browser_forward">Forward</string>
+    <string name="browser_reload">Reload</string>
+    <string name="browser_stop">Stop</string>
+    <string name="download_this_video">Download this video</string>
+    <string name="sign_in_to_platform">Sign in to %1$s</string>
+    <string name="login_done_retry">Done, retry download</string>
+    <string name="login_banner_message">Sign in below, then tap Done to return and fetch the video.</string>
+    <string name="platform_accounts">Platform accounts</string>
+    <string name="platform_accounts_subtitle">Sign in via the built-in browser to download private or age-restricted videos. Sessions stay on this device and are only sent transiently when downloading.</string>
+    <string name="signed_in">Signed in</string>
+    <string name="not_signed_in">Not signed in</string>
+    <string name="sign_in">Sign in</string>
+    <string name="sign_out">Sign out</string>
+    <string name="browser_login_cleared">Signed out of %1$s.</string>
+    <string name="quick_quality_title">Quick quality</string>
+    <string name="quick_quality_best">Best</string>
+    <string name="quick_quality_audio">Best audio</string>
+    <string name="quick_quality_hint">Start now — if the chosen quality isn\'t available, the closest match is downloaded automatically.</string>
+    <string name="loading_exact_qualities">Fetching exact qualities in the background…</string>
+    <string name="start_download_now">Download now</string>
+    <string name="error_bot_check_required">This platform requires verification or sign-in to access this video.</string>
 </resources>

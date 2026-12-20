@@ -43,6 +43,7 @@ import androidx.compose.ui.unit.dp
 import com.anas_mugally.videodownloader.BuildConfig
 import com.anas_mugally.videodownloader.R
 import com.anas_mugally.videodownloader.data.EngineState
+import com.anas_mugally.videodownloader.data.LoginPlatform
 import com.anas_mugally.videodownloader.domain.AppSettings
 import com.anas_mugally.videodownloader.domain.FileNameMode
 import com.anas_mugally.videodownloader.domain.ThemeMode
@@ -53,6 +54,9 @@ fun SettingsScreen(
     settings: AppSettings,
     engineState: EngineState,
     notificationsGranted: Boolean,
+    signedInPlatforms: Set<LoginPlatform>,
+    onSignInPlatform: (LoginPlatform) -> Unit,
+    onSignOutPlatform: (LoginPlatform) -> Unit,
     onWifiOnlyChanged: (Boolean) -> Unit,
     onDynamicColorChanged: (Boolean) -> Unit,
     onThemeModeChanged: (ThemeMode) -> Unit,
@@ -81,6 +85,48 @@ fun SettingsScreen(
                 text = stringResource(R.string.settings_downloads_subtitle),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+        }
+
+        item {
+            SettingsCard(title = stringResource(R.string.platform_accounts), icon = R.drawable.ic_cookie) {
+                Text(
+                    text = stringResource(R.string.platform_accounts_subtitle),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                LoginPlatform.entries.forEachIndexed { index, platform ->
+                    if (index > 0) HorizontalDivider()
+                    val isSignedIn = platform in signedInPlatforms
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(platform.displayName, fontWeight = FontWeight.SemiBold)
+                            Text(
+                                text = stringResource(
+                                    if (isSignedIn) R.string.signed_in else R.string.not_signed_in,
+                                ),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (isSignedIn) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                            )
+                        }
+                        if (isSignedIn) {
+                            TextButton(onClick = { onSignOutPlatform(platform) }) {
+                                Text(stringResource(R.string.sign_out))
+                            }
+                        } else {
+                            FilledTonalButton(onClick = { onSignInPlatform(platform) }) {
+                                Text(stringResource(R.string.sign_in))
+                            }
+                        }
+                    }
+                }
+            }
         }
 
         item {

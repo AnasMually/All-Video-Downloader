@@ -48,8 +48,10 @@ import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.anas_mugally.videodownloader.R
 import com.anas_mugally.videodownloader.data.EngineState
+import com.anas_mugally.videodownloader.data.LoginPlatform
 import com.anas_mugally.videodownloader.domain.DownloadKind
 import com.anas_mugally.videodownloader.domain.MediaFormat
+import com.anas_mugally.videodownloader.domain.QuickQualityPreset
 import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -61,6 +63,9 @@ fun HomeScreen(
     onUrlChange: (String) -> Unit,
     onAnalyze: () -> Unit,
     onKindSelected: (DownloadKind) -> Unit,
+    onQuickPresetSelected: (QuickQualityPreset) -> Unit,
+    onQuickDownload: () -> Unit,
+    onSignInToPlatform: (LoginPlatform) -> Unit,
     onFormatSelected: (String) -> Unit,
     onAudioTrackSelected: (String) -> Unit,
     onSubtitleSelected: (String) -> Unit,
@@ -162,6 +167,23 @@ fun HomeScreen(
             }
         }
 
+        if (state.analyzing && state.media == null) {
+            item {
+                ElevatedCard(shape = RoundedCornerShape(22.dp)) {
+                    QuickQualitySelector(
+                        selectedKind = state.selectedKind,
+                        selectedPresetId = state.selectedQuickPresetId,
+                        onKindSelected = onKindSelected,
+                        onPresetSelected = onQuickPresetSelected,
+                        showDownloadButton = true,
+                        downloadEnabled = state.url.isNotBlank(),
+                        onDownloadClick = onQuickDownload,
+                        modifier = Modifier.padding(16.dp),
+                    )
+                }
+            }
+        }
+
         state.error?.let { error ->
             item {
                 OutlinedCard(colors = CardDefaults.outlinedCardColors(containerColor = MaterialTheme.colorScheme.errorContainer)) {
@@ -172,7 +194,20 @@ fun HomeScreen(
                             tint = MaterialTheme.colorScheme.onErrorContainer,
                         )
                         Spacer(Modifier.width(12.dp))
-                        Text(error, color = MaterialTheme.colorScheme.onErrorContainer)
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(error, color = MaterialTheme.colorScheme.onErrorContainer)
+                            state.loginRequiredPlatform?.let { platform ->
+                                Button(onClick = { onSignInToPlatform(platform) }) {
+                                    Icon(
+                                        painterResource(R.drawable.ic_login),
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(stringResource(R.string.sign_in_to_platform, platform.displayName))
+                                }
+                            }
+                        }
                     }
                 }
             }

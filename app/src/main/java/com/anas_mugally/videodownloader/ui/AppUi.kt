@@ -11,6 +11,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.DrawableRes
 import androidx.annotation.StringRes
+import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.CenterAlignedTopAppBar
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -29,6 +30,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.core.content.ContextCompat
@@ -43,6 +45,8 @@ data class AppLaunchData(
     val screen: String? = null,
     val taskId: String? = null,
     val play: Boolean = false,
+    val browserUrl: String? = null,
+    val pendingVideoUrl: String? = null,
     val sequence: Long = 0L,
 )
 
@@ -51,6 +55,7 @@ private enum class AppDestination(
     @DrawableRes val icon: Int,
 ) {
     HOME(R.string.home, R.drawable.ic_home),
+    BROWSER(R.string.browser, R.drawable.ic_browser),
     DOWNLOADS(R.string.downloads, R.drawable.ic_download),
     SETTINGS(R.string.settings, R.drawable.ic_settings),
 }
@@ -70,7 +75,9 @@ fun AllVideoDownloaderApp(
     val snackbarHostState = remember { SnackbarHostState() }
     var destination by remember { mutableStateOf(AppDestination.HOME) }
     var handledPlaySequence by remember { mutableLongStateOf(Long.MIN_VALUE) }
+    var handledBrowserSequence by remember { mutableLongStateOf(Long.MIN_VALUE) }
     var enqueueAfterPermission by remember { mutableStateOf(false) }
+    var enqueueQuickAfterPermission by remember { mutableStateOf(false) }
     var notificationsGranted by remember {
         mutableStateOf(
             Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
@@ -82,7 +89,12 @@ fun AllVideoDownloaderApp(
         ActivityResultContracts.RequestPermission(),
     ) { granted ->
         notificationsGranted = granted
-        if (enqueueAfterPermission) {
+        if (enqueueQuickAfterPermission) {
+            enqueueQuickAfterPermission = false
+            enqueueAfterPermission = false
+            viewModel.enqueueQuickPresetDownload()
+            destination = AppDestination.DOWNLOADS
+        } else if (enqueueAfterPermission) {
             enqueueAfterPermission = false
             viewModel.enqueueSelectedDownload()
             destination = AppDestination.DOWNLOADS
@@ -91,6 +103,13 @@ fun AllVideoDownloaderApp(
 
     LaunchedEffect(launchData.sequence, tasks) {
         if (launchData.screen == MainActivity.SCREEN_DOWNLOADS) destination = AppDestination.DOWNLOADS
+        if (launchData.screen == MainActivity.SCREEN_BROWSER && launchData.sequence != handledBrowserSequence) {
+            handledBrowserSequence = launchData.sequence
+            launchData.browserUrl?.let { targetUrl ->
+                viewModel.openBrowserUrl(targetUrl, launchData.pendingVideoUrl)
+            }
+            destination = AppDestination.BROWSER
+        }
         if (launchData.play && launchData.sequence != handledPlaySequence && launchData.taskId != null) {
             val task = tasks.firstOrNull { it.id == launchData.taskId && it.outputUri != null }
             if (task != null) {
@@ -101,7 +120,12 @@ fun AllVideoDownloaderApp(
     }
     LaunchedEffect(viewModel) {
         viewModel.events.collectLatest { event ->
-            snackbarHostState.showSnackbar(context.getString(event.message))
+            val message = if (event.arg != null) {
+                context.getString(event.message, event.arg)
+            } else {
+                context.getString(event.message)
+            }
+            snackbarHostState.showSnackbar(message)
         }
     }
 
@@ -117,24 +141,38 @@ fun AllVideoDownloaderApp(
         }
     }
 
+    val requestQuickDownload = {
+        val needsPermission = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        if (needsPermission) {
+            enqueueQuickAfterPermission = true
+            notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            viewModel.enqueueQuickPresetDownload()
+            destination = AppDestination.DOWNLOADS
+        }
+    }
+
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         topBar = {
-            CenterAlignedTopAppBar(
-                title = {
-                    Text(
-                        if (destination == AppDestination.HOME) context.getString(R.string.app_name)
-                        else context.getString(destination.label),
-                    )
-                },
-                actions = {
-                    if (destination == AppDestination.HOME) {
-                        IconButton(onClick = { destination = AppDestination.SETTINGS }) {
-                            Icon(painterResource(R.drawable.ic_settings), contentDescription = context.getString(R.string.settings))
+            if (destination != AppDestination.BROWSER) {
+                CenterAlignedTopAppBar(
+                    title = {
+                        Text(
+                            if (destination == AppDestination.HOME) context.getString(R.string.app_name)
+                            else context.getString(destination.label),
+                        )
+                    },
+                    actions = {
+                        if (destination == AppDestination.HOME) {
+                            IconButton(onClick = { destination = AppDestination.SETTINGS }) {
+                                Icon(painterResource(R.drawable.ic_settings), contentDescription = context.getString(R.string.settings))
+                            }
                         }
-                    }
-                },
-            )
+                    },
+                )
+            }
         },
         bottomBar = {
             NavigationBar {
@@ -159,6 +197,12 @@ fun AllVideoDownloaderApp(
                 onUrlChange = viewModel::setUrl,
                 onAnalyze = viewModel::analyze,
                 onKindSelected = viewModel::selectKind,
+                onQuickPresetSelected = viewModel::selectQuickPreset,
+                onQuickDownload = requestQuickDownload,
+                onSignInToPlatform = { platform ->
+                    viewModel.openBrowserForLogin(platform, state.url)
+                    destination = AppDestination.BROWSER
+                },
                 onFormatSelected = viewModel::selectFormat,
                 onAudioTrackSelected = viewModel::selectAudioTrack,
                 onSubtitleSelected = viewModel::selectSubtitle,
@@ -168,6 +212,22 @@ fun AllVideoDownloaderApp(
                     viewModel.recordAdClick(ad)
                     openAd(context, ad)
                 },
+            )
+
+            AppDestination.BROWSER -> BrowserScreen(
+                initialUrl = state.browserInitialUrl,
+                pendingVideoUrl = state.pendingRetryUrlAfterLogin,
+                signedInPlatforms = state.signedInPlatforms,
+                onDownloadCurrentUrl = { url ->
+                    viewModel.openUrlFromBrowser(url)
+                    destination = AppDestination.HOME
+                },
+                onLoginCompleted = { videoUrl ->
+                    viewModel.completeLoginAndRetry(videoUrl)
+                    destination = AppDestination.HOME
+                },
+                onSignedInChanged = viewModel::refreshSignedInPlatforms,
+                modifier = Modifier.padding(padding),
             )
 
             AppDestination.DOWNLOADS -> DownloadsScreen(
@@ -188,6 +248,12 @@ fun AllVideoDownloaderApp(
                 settings = settings,
                 engineState = engineState,
                 notificationsGranted = notificationsGranted,
+                signedInPlatforms = state.signedInPlatforms,
+                onSignInPlatform = { platform ->
+                    viewModel.openBrowserForLogin(platform, null)
+                    destination = AppDestination.BROWSER
+                },
+                onSignOutPlatform = viewModel::clearPlatformSession,
                 onWifiOnlyChanged = viewModel::setWifiOnly,
                 onDynamicColorChanged = viewModel::setDynamicColor,
                 onThemeModeChanged = viewModel::setThemeMode,

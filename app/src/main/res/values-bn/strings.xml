@@ -126,4 +126,29 @@
     <string name="error_video_unavailable">এই ভিডিওটি উপলভ্য নয় বা সরিয়ে ফেলা হয়েছে।</string>
     <string name="error_video_too_long">এই ভিডিওটির দৈর্ঘ্য অনুমোদিত সীমার চেয়ে বেশি।</string>
     <string name="error_rate_limited">এই মুহূর্তে অনেক অনুরোধ হয়েছে। কিছুক্ষণ পরে আবার চেষ্টা করুন।</string>
+
+    <string name="browser">ব্রাউজার</string>
+    <string name="browser_url_hint">অনুসন্ধান করুন বা ওয়েবসাইট লিংক লিখুন</string>
+    <string name="browser_back">পেছনে</string>
+    <string name="browser_forward">সামনে</string>
+    <string name="browser_reload">রিলোড</string>
+    <string name="browser_stop">থামান</string>
+    <string name="download_this_video">এই ভিডিও ডাউনলোড করুন</string>
+    <string name="sign_in_to_platform">%1$s-এ সাইন ইন করুন</string>
+    <string name="login_done_retry">হয়েছে, আবার চেষ্টা করুন</string>
+    <string name="login_banner_message">নিচে সাইন ইন করুন, তারপর ফিরে এসে ভিডিও আনতে «হয়েছে» চাপুন।</string>
+    <string name="platform_accounts">প্ল্যাটফর্ম অ্যাকাউন্ট</string>
+    <string name="platform_accounts_subtitle">ব্যক্তিগত বা বয়স-সীমাবদ্ধ ভিডিও ডাউনলোড করতে বিল্ট-ইন ব্রাউজারে সাইন ইন করুন। সেশন এই ডিভাইসে থাকে এবং কেবল ডাউনলোডের সময় অস্থায়ীভাবে পাঠানো হয়।</string>
+    <string name="signed_in">সাইন ইন করা আছে</string>
+    <string name="not_signed_in">সাইন ইন করা নেই</string>
+    <string name="sign_in">সাইন ইন</string>
+    <string name="sign_out">সাইন আউট</string>
+    <string name="browser_login_cleared">%1$s থেকে সাইন আউট করা হয়েছে।</string>
+    <string name="quick_quality_title">দ্রুত মান নির্বাচন</string>
+    <string name="quick_quality_best">সেরা</string>
+    <string name="quick_quality_audio">সেরা অডিও</string>
+    <string name="quick_quality_hint">এখনই শুরু করুন — নির্বাচিত মান না থাকলে সবচেয়ে কাছাকাছি মান স্বয়ংক্রিয়ভাবে ডাউনলোড হবে।</string>
+    <string name="loading_exact_qualities">ব্যাকগ্রাউন্ডে সঠিক মানগুলো আনা হচ্ছে…</string>
+    <string name="start_download_now">এখনই ডাউনলোড করুন</string>
+    <string name="error_bot_check_required">এই ভিডিওতে প্রবেশ করতে যাচাইকরণ বা সাইন ইন প্রয়োজন।</string>
 </resources>
