@@ -2,6 +2,7 @@ package com.anas_mugally.videodownloader
 
 import android.app.Application
 import com.anas_mugally.videodownloader.data.AppRepository
+import com.anas_mugally.videodownloader.data.AppTelemetry
 import com.anas_mugally.videodownloader.data.MyAppAdsRepository
 import com.anas_mugally.videodownloader.data.VideoFlowApi
 import com.anas_mugally.videodownloader.download.DownloadNotifications
@@ -18,6 +19,8 @@ class VideoDownloaderApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        AppTelemetry.init(this)
+        AppTelemetry.subscribeDefaultTopics(this)
         DownloadNotifications.createChannels(this)
         applicationScope.launch { api.refreshHealth() }
     }

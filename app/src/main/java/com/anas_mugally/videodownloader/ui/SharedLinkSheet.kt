@@ -64,6 +64,7 @@ import kotlinx.coroutines.flow.collectLatest
 @Composable
 fun SharedLinkSheet(
     sharedText: String,
+    waitingForClipboard: Boolean = false,
     viewModel: MainViewModel,
     onDismiss: () -> Unit,
 ) {
@@ -81,9 +82,10 @@ fun SharedLinkSheet(
         }
     }
 
-    LaunchedEffect(sharedText) {
-        viewModel.consumeSharedText(sharedText)
-        viewModel.analyze()
+    LaunchedEffect(sharedText, waitingForClipboard) {
+        if (!waitingForClipboard) {
+            viewModel.consumeTextOrLinks(sharedText, autoAnalyzeSingle = true)
+        }
     }
     LaunchedEffect(viewModel) {
         viewModel.events.collectLatest { event ->
@@ -93,7 +95,10 @@ fun SharedLinkSheet(
                 context.getString(event.message)
             }
             Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
-            if (event.message == R.string.download_added_to_queue || event.message == R.string.download_already_queued) {
+            if (event.message == R.string.download_added_to_queue ||
+                event.message == R.string.download_already_queued ||
+                event.message == R.string.batch_downloads_added
+            ) {
                 onDismiss()
             }
         }
@@ -119,6 +124,8 @@ fun SharedLinkSheet(
     }.orEmpty()
     val selectedId = if (state.selectedKind == DownloadKind.VIDEO) state.selectedVideoFormatId else state.selectedAudioFormatId
     val selectedFormat = formats.firstOrNull { it.formatId == selectedId }
+    val multiSelectedCount = state.detectedLinks.count { it in state.selectedBatchUrls }
+    val playlistSelectedCount = state.playlist?.items?.count { it.url in state.selectedPlaylistUrls } ?: 0
 
     Surface(
         modifier = Modifier
@@ -161,6 +168,54 @@ fun SharedLinkSheet(
                 }
 
                 HorizontalDivider()
+
+                if (waitingForClipboard || state.loadingPlaylist) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = Modifier.padding(vertical = 8.dp),
+                    ) {
+                        CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.dp)
+                        Text(
+                            text = stringResource(
+                                if (state.loadingPlaylist) R.string.loading_playlist else R.string.reading_clipboard,
+                            ),
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                    }
+                }
+
+                if (state.detectedLinks.size >= 2) {
+                    MultiLinkPickerCard(
+                        links = state.detectedLinks,
+                        selectedUrls = state.selectedBatchUrls,
+                        selectedKind = state.selectedKind,
+                        selectedPresetId = state.selectedQuickPresetId,
+                        onToggleLink = viewModel::toggleDetectedLink,
+                        onSelectAll = viewModel::selectAllDetectedLinks,
+                        onOpenSingle = viewModel::openSingleDetectedLink,
+                        onKindSelected = viewModel::selectKind,
+                        onPresetSelected = viewModel::selectQuickPreset,
+                        onDownloadSelected = requestDownload,
+                        showDownloadButton = false,
+                    )
+                }
+
+                state.playlist?.let { playlist ->
+                    PlaylistPickerCard(
+                        playlist = playlist,
+                        selectedUrls = state.selectedPlaylistUrls,
+                        selectedKind = state.selectedKind,
+                        selectedPresetId = state.selectedQuickPresetId,
+                        onToggleItem = viewModel::togglePlaylistItem,
+                        onSelectAll = viewModel::selectAllPlaylistItems,
+                        onOpenSingle = viewModel::openSinglePlaylistItem,
+                        onKindSelected = viewModel::selectKind,
+                        onPresetSelected = viewModel::selectQuickPreset,
+                        onDownloadSelected = requestDownload,
+                        showDownloadButton = false,
+                    )
+                }
 
                 if (state.analyzing && media == null) {
                     QuickQualitySelector(
@@ -321,13 +376,29 @@ fun SharedLinkSheet(
                 }
             }
 
-            // Fixed action area: quality/audio/subtitle lists scroll above it, but the
-            // primary download action remains reachable at the bottom of the share window.
-            if (media != null || (state.analyzing && state.url.isNotBlank())) {
+            // Fixed action area: quality/playlist/multi-link lists scroll above it, while the
+            // primary download action stays reachable at the bottom of the share window.
+            val showActionBar = state.detectedLinks.size >= 2 ||
+                state.playlist != null ||
+                media != null ||
+                (state.analyzing && state.url.isNotBlank())
+            if (showActionBar) {
                 HorizontalDivider()
+                val actionEnabled = when {
+                    state.detectedLinks.size >= 2 -> multiSelectedCount > 0
+                    state.playlist != null -> playlistSelectedCount > 0
+                    media != null -> selectedFormat != null
+                    else -> state.url.isNotBlank()
+                }
+                val actionLabel = when {
+                    state.detectedLinks.size >= 2 -> stringResource(R.string.download_selected_count, multiSelectedCount)
+                    state.playlist != null -> stringResource(R.string.download_selected_count, playlistSelectedCount)
+                    media != null -> stringResource(R.string.start_download)
+                    else -> stringResource(R.string.start_download_now)
+                }
                 Button(
                     onClick = requestDownload,
-                    enabled = if (media != null) selectedFormat != null else state.url.isNotBlank(),
+                    enabled = actionEnabled,
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 20.dp, vertical = 12.dp)
@@ -336,11 +407,7 @@ fun SharedLinkSheet(
                 ) {
                     Icon(painterResource(R.drawable.ic_download), contentDescription = null)
                     Spacer(Modifier.width(8.dp))
-                    Text(
-                        stringResource(
-                            if (media != null) R.string.start_download else R.string.start_download_now,
-                        ),
-                    )
+                    Text(actionLabel)
                 }
             }
         }

@@ -1,6 +1,7 @@
 package com.anas_mugally.videodownloader.ui
 
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -16,19 +17,27 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -47,6 +56,13 @@ import com.anas_mugally.videodownloader.download.DownloadProgressText
 import java.text.DateFormat
 import java.util.Date
 
+private enum class DownloadFilter {
+    ALL,
+    ACTIVE,
+    COMPLETED,
+    FAILED,
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun DownloadsScreen(
@@ -61,10 +77,34 @@ fun DownloadsScreen(
     onPlay: (DownloadTask) -> Unit,
     onShare: (DownloadTask) -> Unit,
 ) {
-    val sortedTasks = tasks.sortedWith(
-        compareBy<DownloadTask> { statusPriority(it.status) }
-            .thenByDescending(DownloadTask::createdAt),
-    )
+    var searchQuery by remember { mutableStateOf("") }
+    var selectedFilter by remember { mutableStateOf(DownloadFilter.ALL) }
+
+    val sortedTasks = remember(tasks) {
+        tasks.sortedWith(
+            compareBy<DownloadTask> { statusPriority(it.status) }
+                .thenByDescending(DownloadTask::createdAt),
+        )
+    }
+    val activeCount = remember(tasks) { tasks.count { it.isActive || it.status == DownloadStatus.PAUSED } }
+    val completedCount = remember(tasks) { tasks.count { it.status == DownloadStatus.COMPLETED } }
+    val failedCount = remember(tasks) { tasks.count { it.status == DownloadStatus.FAILED || it.status == DownloadStatus.CANCELLED } }
+
+    val filteredTasks = remember(sortedTasks, searchQuery, selectedFilter) {
+        val q = searchQuery.trim()
+        sortedTasks.filter { task ->
+            val matchesFilter = when (selectedFilter) {
+                DownloadFilter.ALL -> true
+                DownloadFilter.ACTIVE -> task.isActive || task.status == DownloadStatus.PAUSED
+                DownloadFilter.COMPLETED -> task.status == DownloadStatus.COMPLETED
+                DownloadFilter.FAILED -> task.status == DownloadStatus.FAILED || task.status == DownloadStatus.CANCELLED
+            }
+            val matchesQuery = q.isEmpty() ||
+                task.title.contains(q, ignoreCase = true) ||
+                task.formatLabel.contains(q, ignoreCase = true)
+            matchesFilter && matchesQuery
+        }
+    }
     val hasFinished = tasks.any {
         it.status == DownloadStatus.COMPLETED ||
             it.status == DownloadStatus.FAILED ||
@@ -103,7 +143,57 @@ fun DownloadsScreen(
             }
         }
 
-        if (sortedTasks.isEmpty()) {
+        if (tasks.isNotEmpty()) {
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(
+                        value = searchQuery,
+                        onValueChange = { searchQuery = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        shape = RoundedCornerShape(16.dp),
+                        placeholder = { Text(stringResource(R.string.downloads_search_hint)) },
+                        leadingIcon = { Icon(painterResource(R.drawable.ic_search), contentDescription = null) },
+                        trailingIcon = {
+                            if (searchQuery.isNotEmpty()) {
+                                IconButton(onClick = { searchQuery = "" }) {
+                                    Icon(painterResource(R.drawable.ic_close), contentDescription = stringResource(R.string.clear))
+                                }
+                            }
+                        },
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        FilterChip(
+                            selected = selectedFilter == DownloadFilter.ALL,
+                            onClick = { selectedFilter = DownloadFilter.ALL },
+                            label = { Text("${stringResource(R.string.filter_all)} (${tasks.size})") },
+                        )
+                        FilterChip(
+                            selected = selectedFilter == DownloadFilter.ACTIVE,
+                            onClick = { selectedFilter = DownloadFilter.ACTIVE },
+                            label = { Text("${stringResource(R.string.filter_active)} ($activeCount)") },
+                        )
+                        FilterChip(
+                            selected = selectedFilter == DownloadFilter.COMPLETED,
+                            onClick = { selectedFilter = DownloadFilter.COMPLETED },
+                            label = { Text("${stringResource(R.string.filter_completed)} ($completedCount)") },
+                        )
+                        FilterChip(
+                            selected = selectedFilter == DownloadFilter.FAILED,
+                            onClick = { selectedFilter = DownloadFilter.FAILED },
+                            label = { Text("${stringResource(R.string.filter_failed)} ($failedCount)") },
+                        )
+                    }
+                }
+            }
+        }
+
+        if (filteredTasks.isEmpty()) {
             item {
                 Card(
                     modifier = Modifier.fillMaxWidth(),
@@ -126,7 +216,9 @@ fun DownloadsScreen(
                             tint = MaterialTheme.colorScheme.primary,
                         )
                         Text(
-                            text = stringResource(R.string.no_downloads),
+                            text = stringResource(
+                                if (tasks.isEmpty()) R.string.no_downloads else R.string.no_matching_downloads,
+                            ),
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
                         )
@@ -139,7 +231,7 @@ fun DownloadsScreen(
             }
         }
 
-        items(sortedTasks, key = DownloadTask::id) { task ->
+        items(filteredTasks, key = DownloadTask::id) { task ->
             DownloadTaskCard(
                 modifier = Modifier.animateItemPlacement(),
                 task = task,

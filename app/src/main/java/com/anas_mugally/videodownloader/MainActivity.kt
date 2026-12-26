@@ -22,6 +22,7 @@ import com.anas_mugally.videodownloader.domain.ThemeMode
 
 class MainActivity : ComponentActivity() {
     private var launchData by mutableStateOf(AppLaunchData())
+    private var foregroundFocusSequence by mutableStateOf(0L)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -47,8 +48,19 @@ class MainActivity : ComponentActivity() {
                 themeMode = settings.themeMode,
                 dynamicColor = settings.dynamicColor,
             ) {
-                AllVideoDownloaderApp(launchData = launchData, viewModel = mainViewModel)
+                AllVideoDownloaderApp(
+                    launchData = launchData,
+                    foregroundFocusSequence = foregroundFocusSequence,
+                    viewModel = mainViewModel,
+                )
             }
+        }
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) {
+            foregroundFocusSequence += 1L
         }
     }
 
@@ -65,6 +77,7 @@ class MainActivity : ComponentActivity() {
             play = getBooleanExtra(EXTRA_PLAY, false),
             browserUrl = getStringExtra(EXTRA_BROWSER_URL),
             pendingVideoUrl = getStringExtra(EXTRA_PENDING_VIDEO_URL),
+            deepLinkUrl = getStringExtra(EXTRA_DEEP_LINK_URL),
             sequence = sequence,
         )
     }
@@ -75,7 +88,9 @@ class MainActivity : ComponentActivity() {
         const val EXTRA_PLAY = "play_download"
         const val EXTRA_BROWSER_URL = "open_browser_url"
         const val EXTRA_PENDING_VIDEO_URL = "pending_video_url"
+        const val EXTRA_DEEP_LINK_URL = "deep_link_url"
         const val SCREEN_DOWNLOADS = "downloads"
         const val SCREEN_BROWSER = "browser"
+        const val SCREEN_SETTINGS = "settings"
     }
 }

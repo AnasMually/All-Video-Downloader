@@ -14,6 +14,7 @@ import com.anas_mugally.videodownloader.domain.DownloadTask
 
 object DownloadNotifications {
     const val FOREGROUND_NOTIFICATION_ID = 4_200
+    const val ANNOUNCEMENT_CHANNEL = "announcements"
     private const val DOWNLOAD_CHANNEL = "active_downloads"
     private const val RESULT_CHANNEL = "download_results"
     private const val GROUP_KEY = "all_video_downloader_results"
@@ -32,6 +33,11 @@ object DownloadNotifications {
                     context.getString(R.string.notification_channel_results),
                     NotificationManager.IMPORTANCE_DEFAULT,
                 ).apply { description = context.getString(R.string.notification_channel_results_description) },
+                NotificationChannel(
+                    ANNOUNCEMENT_CHANNEL,
+                    context.getString(R.string.notification_channel_announcements),
+                    NotificationManager.IMPORTANCE_DEFAULT,
+                ).apply { description = context.getString(R.string.notification_channel_announcements_description) },
             ),
         )
     }
@@ -112,6 +118,36 @@ object DownloadNotifications {
             )
             .build()
     }
+
+    fun announcement(
+        context: Context,
+        title: String,
+        body: String,
+        targetScreen: String? = null,
+        deepLinkUrl: String? = null,
+    ): Notification {
+        val intent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            targetScreen?.let { putExtra(MainActivity.EXTRA_SCREEN, it) }
+            deepLinkUrl?.let { putExtra(MainActivity.EXTRA_DEEP_LINK_URL, it) }
+        }
+        val pi = PendingIntent.getActivity(
+            context,
+            announcementNotificationId("$title:$body"),
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        return NotificationCompat.Builder(context, ANNOUNCEMENT_CHANNEL)
+            .setSmallIcon(R.drawable.ic_download)
+            .setContentTitle(title)
+            .setContentText(body)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+            .setAutoCancel(true)
+            .setContentIntent(pi)
+            .build()
+    }
+
+    fun announcementNotificationId(key: String): Int = 30_000 + (key.hashCode() and 0x0FFF_FFFF)
 
     fun resultNotificationId(taskId: String): Int = 10_000 + (taskId.hashCode() and 0x0FFF_FFFF)
 

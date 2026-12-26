@@ -4,6 +4,8 @@ import com.anas_mugally.videodownloader.BuildConfig
 import com.anas_mugally.videodownloader.domain.AudioTrack
 import com.anas_mugally.videodownloader.domain.MediaFormat
 import com.anas_mugally.videodownloader.domain.MediaInfo
+import com.anas_mugally.videodownloader.domain.PlaylistInfo
+import com.anas_mugally.videodownloader.domain.PlaylistItem
 import com.anas_mugally.videodownloader.domain.SubtitleTrack
 import com.anas_mugally.videodownloader.domain.UrlTools
 import java.io.BufferedReader
@@ -108,11 +110,13 @@ class ApiException(val code: String) : IllegalStateException(code)
 class VideoFlowApi {
     private data class CachedMedia(val media: MediaInfo, val cachedAtMs: Long)
     private data class CachedResolution(val resolved: ResolvedDownload, val cachedAtMs: Long)
+    private data class CachedPlaylist(val playlist: PlaylistInfo, val cachedAtMs: Long)
 
     private val _state = MutableStateFlow(EngineState())
     val state = _state.asStateFlow()
     private val extractCache = ConcurrentHashMap<String, CachedMedia>()
     private val resolvedCache = ConcurrentHashMap<String, CachedResolution>()
+    private val playlistCache = ConcurrentHashMap<String, CachedPlaylist>()
 
     suspend fun refreshHealth() {
         _state.value = EngineState(initializing = true)
@@ -154,6 +158,67 @@ class VideoFlowApi {
         val media = parseMediaInfo(url, root, cookieHash)
         extractCache[cacheKey] = CachedMedia(media, System.currentTimeMillis())
         media
+    }
+
+    suspend fun extractPlaylist(
+        rawUrl: String,
+        cookiesNetscape: String? = null,
+        limit: Int = 50,
+        forceRefresh: Boolean = false,
+    ): PlaylistInfo = withContext(Dispatchers.IO) {
+        val url = UrlTools.extractHttpUrl(rawUrl) ?: throw IllegalArgumentException("Invalid web link")
+        val safeLimit = limit.coerceIn(1, 100)
+        val cookieHash = cookieFingerprint(cookiesNetscape)
+        val cacheKey = "$url|$safeLimit|$cookieHash"
+        if (!forceRefresh) {
+            val cached = playlistCache[cacheKey]
+            if (cached != null && (System.currentTimeMillis() - cached.cachedAtMs) <= CACHE_TTL_MS) {
+                return@withContext cached.playlist
+            }
+        }
+        val body = JSONObject()
+            .put("url", url)
+            .put("limit", safeLimit)
+        if (!cookiesNetscape.isNullOrBlank()) body.put("cookies", cookiesNetscape)
+        if (forceRefresh) body.put("force_refresh", true)
+        val root = requestJson("playlist.php", body = body)
+        val playlist = parsePlaylistInfo(url, root)
+        playlistCache[cacheKey] = CachedPlaylist(playlist, System.currentTimeMillis())
+        playlist
+    }
+
+    internal fun parsePlaylistInfo(url: String, root: JSONObject): PlaylistInfo {
+        val pl = root.getJSONObject("playlist")
+        val itemsArray = pl.optJSONArray("items")
+        val items = buildList {
+            if (itemsArray != null) {
+                for (i in 0 until itemsArray.length()) {
+                    val obj = itemsArray.optJSONObject(i) ?: continue
+                    val itemUrl = obj.optString("url").takeIf(String::isNotBlank) ?: continue
+                    val id = obj.optString("id").ifBlank { "item_${i + 1}" }
+                    add(
+                        PlaylistItem(
+                            index = obj.optInt("index", i + 1),
+                            id = id,
+                            title = obj.optString("title").ifBlank { "Video ${i + 1}" },
+                            url = itemUrl,
+                            durationSeconds = obj.optLong("duration", 0L).takeIf { it > 0L },
+                            thumbnailUrl = obj.optString("thumbnail").takeIf(String::isNotBlank),
+                            uploader = obj.optString("uploader").takeIf(String::isNotBlank),
+                        ),
+                    )
+                }
+            }
+        }
+        check(items.isNotEmpty()) { "playlist_empty" }
+        return PlaylistInfo(
+            id = pl.optString("id"),
+            title = pl.optString("title").ifBlank { "Playlist" },
+            uploader = pl.optString("uploader").takeIf(String::isNotBlank),
+            webpageUrl = pl.optString("webpage_url").ifBlank { url },
+            totalCount = pl.optInt("total_count", items.size).coerceAtLeast(items.size),
+            items = items,
+        )
     }
 
     fun getCachedResolution(

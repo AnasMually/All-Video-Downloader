@@ -11,6 +11,7 @@ import androidx.lifecycle.viewModelScope
 import com.anas_mugally.videodownloader.R
 import com.anas_mugally.videodownloader.VideoDownloaderApp
 import com.anas_mugally.videodownloader.data.ApiException
+import com.anas_mugally.videodownloader.data.AppTelemetry
 import com.anas_mugally.videodownloader.data.LoginPlatform
 import com.anas_mugally.videodownloader.data.MyAppAd
 import com.anas_mugally.videodownloader.data.PlatformCookieManager
@@ -21,6 +22,8 @@ import com.anas_mugally.videodownloader.domain.DownloadTask
 import com.anas_mugally.videodownloader.domain.FileNameMode
 import com.anas_mugally.videodownloader.domain.MediaFormat
 import com.anas_mugally.videodownloader.domain.MediaInfo
+import com.anas_mugally.videodownloader.domain.PlaylistInfo
+import com.anas_mugally.videodownloader.domain.PlaylistItem
 import com.anas_mugally.videodownloader.domain.QuickQualityMatcher
 import com.anas_mugally.videodownloader.domain.QuickQualityPreset
 import com.anas_mugally.videodownloader.domain.ThemeMode
@@ -45,7 +48,13 @@ import kotlinx.coroutines.withContext
 data class MainUiState(
     val url: String = "",
     val analyzing: Boolean = false,
+    val loadingPlaylist: Boolean = false,
     val media: MediaInfo? = null,
+    val playlist: PlaylistInfo? = null,
+    val selectedPlaylistUrls: Set<String> = emptySet(),
+    val detectedLinks: List<String> = emptyList(),
+    val selectedBatchUrls: Set<String> = emptySet(),
+    val clipboardBannerUrls: List<String> = emptyList(),
     val selectedKind: DownloadKind = DownloadKind.VIDEO,
     val selectedVideoFormatId: String? = null,
     val selectedAudioFormatId: String? = null,
@@ -62,6 +71,13 @@ data class MainUiState(
 data class UiEvent(@StringRes val message: Int, val arg: String? = null)
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
+    private data class BatchQueueEntry(
+        val url: String,
+        val title: String,
+        val thumbnailUrl: String? = null,
+        val mediaId: String? = null,
+    )
+
     private val app = application as VideoDownloaderApp
     private val repository = app.repository
     private val api = app.api
@@ -69,6 +85,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _state = MutableStateFlow(MainUiState())
     private val _events = MutableSharedFlow<UiEvent>(extraBufferCapacity = 8)
     private var analysisJob: Job? = null
+    private var dismissedClipboardKey: String? = null
     private val enqueueMutex = Mutex()
 
     val state = _state.asStateFlow()
@@ -93,10 +110,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun setUrl(value: String) {
         analysisJob?.cancel()
         adsRepository.clearCurrent()
+        val extracted = UrlTools.extractAllHttpUrls(value)
+        val multi = if (extracted.size >= 2) extracted else emptyList()
         _state.value = _state.value.copy(
-            url = value,
+            url = if (multi.isNotEmpty()) multi.first() else value,
             analyzing = false,
+            loadingPlaylist = false,
             media = null,
+            playlist = null,
+            selectedPlaylistUrls = emptySet(),
+            detectedLinks = multi,
+            selectedBatchUrls = multi.toSet(),
             selectedVideoFormatId = null,
             selectedAudioFormatId = null,
             selectedAudioTrackId = null,
@@ -107,12 +131,143 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun consumeSharedText(value: String) {
-        setUrl(UrlTools.extractHttpUrl(value) ?: value.trim())
+        consumeTextOrLinks(value, autoAnalyzeSingle = false)
     }
 
-    fun analyze() {
+    fun consumeTextOrLinks(rawText: String, autoAnalyzeSingle: Boolean = true) {
         analysisJob?.cancel()
-        val url = UrlTools.extractHttpUrl(_state.value.url)
+        adsRepository.clearCurrent()
+        val links = UrlTools.extractAllHttpUrls(rawText)
+        when {
+            links.size >= 2 -> {
+                AppTelemetry.logEvent("multi_links_detected", mapOf("count" to links.size))
+                _state.value = _state.value.copy(
+                    url = links.first(),
+                    analyzing = false,
+                    loadingPlaylist = false,
+                    media = null,
+                    playlist = null,
+                    selectedPlaylistUrls = emptySet(),
+                    detectedLinks = links,
+                    selectedBatchUrls = links.toSet(),
+                    loginRequiredPlatform = null,
+                    error = null,
+                )
+            }
+            links.size == 1 -> {
+                val single = links.first()
+                _state.value = _state.value.copy(
+                    url = single,
+                    analyzing = false,
+                    loadingPlaylist = false,
+                    media = null,
+                    playlist = null,
+                    selectedPlaylistUrls = emptySet(),
+                    detectedLinks = emptyList(),
+                    selectedBatchUrls = emptySet(),
+                    loginRequiredPlatform = null,
+                    error = null,
+                )
+                if (autoAnalyzeSingle) {
+                    if (UrlTools.isPurePlaylistUrl(single)) {
+                        loadPlaylist(single)
+                    } else {
+                        analyze()
+                    }
+                }
+            }
+            else -> {
+                _state.value = _state.value.copy(
+                    url = rawText.trim(),
+                    analyzing = false,
+                    loadingPlaylist = false,
+                    media = null,
+                    playlist = null,
+                    selectedPlaylistUrls = emptySet(),
+                    detectedLinks = emptyList(),
+                    selectedBatchUrls = emptySet(),
+                    loginRequiredPlatform = null,
+                    error = if (autoAnalyzeSingle) app.getString(R.string.invalid_url) else null,
+                )
+            }
+        }
+    }
+
+    fun checkForegroundClipboard(rawClipboardText: String?) {
+        val links = UrlTools.extractAllHttpUrls(rawClipboardText.orEmpty())
+        if (links.isEmpty()) {
+            if (_state.value.clipboardBannerUrls.isNotEmpty()) {
+                _state.value = _state.value.copy(clipboardBannerUrls = emptyList())
+            }
+            return
+        }
+        val key = links.joinToString("|")
+        if (key == dismissedClipboardKey) return
+        if (links.size == 1 && links.first() == _state.value.url.trim()) return
+        _state.value = _state.value.copy(clipboardBannerUrls = links)
+    }
+
+    fun applyClipboardBanner() {
+        val links = _state.value.clipboardBannerUrls
+        if (links.isEmpty()) return
+        dismissedClipboardKey = links.joinToString("|")
+        _state.value = _state.value.copy(clipboardBannerUrls = emptyList())
+        AppTelemetry.logEvent("clipboard_banner_used", mapOf("count" to links.size))
+        consumeTextOrLinks(links.joinToString("\n"), autoAnalyzeSingle = true)
+    }
+
+    fun dismissClipboardBanner() {
+        val links = _state.value.clipboardBannerUrls
+        if (links.isNotEmpty()) {
+            dismissedClipboardKey = links.joinToString("|")
+        }
+        _state.value = _state.value.copy(clipboardBannerUrls = emptyList())
+    }
+
+    fun toggleDetectedLink(url: String) {
+        val current = _state.value.selectedBatchUrls
+        val updated = if (url in current) current - url else current + url
+        _state.value = _state.value.copy(selectedBatchUrls = updated)
+    }
+
+    fun selectAllDetectedLinks(selectAll: Boolean) {
+        _state.value = _state.value.copy(
+            selectedBatchUrls = if (selectAll) _state.value.detectedLinks.toSet() else emptySet(),
+        )
+    }
+
+    fun openSingleDetectedLink(url: String) {
+        _state.value = _state.value.copy(
+            url = url,
+            detectedLinks = emptyList(),
+            selectedBatchUrls = emptySet(),
+        )
+        if (UrlTools.isPurePlaylistUrl(url)) loadPlaylist(url) else analyze()
+    }
+
+    fun clearDetectedLinks() {
+        _state.value = _state.value.copy(detectedLinks = emptyList(), selectedBatchUrls = emptySet())
+    }
+
+    fun togglePlaylistItem(url: String) {
+        val current = _state.value.selectedPlaylistUrls
+        val updated = if (url in current) current - url else current + url
+        _state.value = _state.value.copy(selectedPlaylistUrls = updated)
+    }
+
+    fun selectAllPlaylistItems(selectAll: Boolean) {
+        val all = _state.value.playlist?.items?.map(PlaylistItem::url)?.toSet().orEmpty()
+        _state.value = _state.value.copy(selectedPlaylistUrls = if (selectAll) all else emptySet())
+    }
+
+    fun openSinglePlaylistItem(url: String) {
+        _state.value = _state.value.copy(url = url, playlist = null, selectedPlaylistUrls = emptySet())
+        analyze()
+    }
+
+    fun loadPlaylist(rawUrl: String? = null) {
+        analysisJob?.cancel()
+        val url = UrlTools.extractHttpUrl(rawUrl ?: _state.value.url)
         if (url == null) {
             _state.value = _state.value.copy(error = app.getString(R.string.invalid_url), loginRequiredPlatform = null)
             return
@@ -121,8 +276,78 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             adsRepository.clearCurrent()
             _state.value = _state.value.copy(
                 url = url,
-                analyzing = true,
+                analyzing = false,
+                loadingPlaylist = true,
                 media = null,
+                playlist = null,
+                selectedPlaylistUrls = emptySet(),
+                detectedLinks = emptyList(),
+                selectedBatchUrls = emptySet(),
+                loginRequiredPlatform = null,
+                error = null,
+            )
+            try {
+                val cookiesNetscape = withContext(Dispatchers.IO) {
+                    PlatformCookieManager.exportNetscapeCookiesForUrl(url)
+                }
+                val playlist = api.extractPlaylist(url, cookiesNetscape = cookiesNetscape, limit = 50)
+                AppTelemetry.logEvent("playlist_loaded", mapOf("item_count" to playlist.items.size))
+                _state.value = _state.value.copy(
+                    loadingPlaylist = false,
+                    playlist = playlist,
+                    selectedPlaylistUrls = playlist.items.map(PlaylistItem::url).toSet(),
+                    loginRequiredPlatform = null,
+                    error = null,
+                )
+            } catch (error: Throwable) {
+                if (error is CancellationException) throw error
+                val code = (error as? ApiException)?.code ?: error.javaClass.simpleName
+                AppTelemetry.logEvent("playlist_failed", mapOf("error_code" to code))
+                val loginPlatform = if (
+                    error is ApiException &&
+                    (error.code == "private_or_login_required" || error.code == "bot_check_required")
+                ) {
+                    PlatformCookieManager.platformForUrl(url)
+                } else {
+                    null
+                }
+                _state.value = _state.value.copy(
+                    loadingPlaylist = false,
+                    playlist = null,
+                    loginRequiredPlatform = loginPlatform,
+                    error = userFacingError(error),
+                )
+            }
+        }
+    }
+
+    fun analyze() {
+        analysisJob?.cancel()
+        val allLinks = UrlTools.extractAllHttpUrls(_state.value.url)
+        if (allLinks.size >= 2) {
+            consumeTextOrLinks(_state.value.url, autoAnalyzeSingle = false)
+            return
+        }
+        val url = allLinks.firstOrNull()
+        if (url == null) {
+            _state.value = _state.value.copy(error = app.getString(R.string.invalid_url), loginRequiredPlatform = null)
+            return
+        }
+        if (UrlTools.isPurePlaylistUrl(url)) {
+            loadPlaylist(url)
+            return
+        }
+        analysisJob = viewModelScope.launch {
+            adsRepository.clearCurrent()
+            _state.value = _state.value.copy(
+                url = url,
+                analyzing = true,
+                loadingPlaylist = false,
+                media = null,
+                playlist = null,
+                selectedPlaylistUrls = emptySet(),
+                detectedLinks = emptyList(),
+                selectedBatchUrls = emptySet(),
                 loginRequiredPlatform = null,
                 error = null,
             )
@@ -131,6 +356,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     PlatformCookieManager.exportNetscapeCookiesForUrl(url)
                 }
                 val media = api.extract(url, cookiesNetscape = cookiesNetscape)
+                AppTelemetry.logEvent(
+                    "analyze_success",
+                    mapOf("platform" to media.extractor.ifBlank { UrlTools.hostLabel(url) }, "format_count" to media.formats.size),
+                )
                 val current = _state.value
                 val selectedPreset = QuickQualityMatcher.presetFromFormatId(current.selectedQuickPresetId)
                 val targetHeight = selectedPreset?.takeIf { it.kind == DownloadKind.VIDEO }?.targetHeight
@@ -160,6 +389,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 runCatching { adsRepository.loadNextAd() }
             } catch (error: Throwable) {
                 if (error is CancellationException) throw error
+                val code = (error as? ApiException)?.code ?: error.javaClass.simpleName
+                AppTelemetry.logEvent(
+                    "analyze_failed",
+                    mapOf("host" to UrlTools.hostLabel(url), "error_code" to code),
+                )
                 val loginPlatform = if (
                     error is ApiException &&
                     (error.code == "private_or_login_required" || error.code == "bot_check_required")
@@ -220,15 +454,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         PlatformCookieManager.flush()
         refreshSignedInPlatforms()
         _state.value = _state.value.copy(pendingRetryUrlAfterLogin = null)
-        setUrl(videoUrl)
-        analyze()
+        consumeTextOrLinks(videoUrl, autoAnalyzeSingle = true)
     }
 
     fun openUrlFromBrowser(url: String) {
         PlatformCookieManager.flush()
         refreshSignedInPlatforms()
-        setUrl(url)
-        analyze()
+        AppTelemetry.logEvent("browser_download_triggered", mapOf("host" to UrlTools.hostLabel(url)))
+        consumeTextOrLinks(url, autoAnalyzeSingle = true)
     }
 
     fun refreshSignedInPlatforms() {
@@ -294,6 +527,98 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun recordAdClick(ad: MyAppAd) = adsRepository.recordClick(ad)
 
+    fun enqueueSelectedBatchLinks() {
+        val current = _state.value
+        val selected = current.detectedLinks.filter { it in current.selectedBatchUrls }
+        if (selected.isEmpty()) return
+        enqueueBatch(
+            entries = selected.map { url -> BatchQueueEntry(url = url, title = UrlTools.quickTitleFromUrl(url)) },
+            source = "multi_link",
+        )
+    }
+
+    fun enqueueSelectedPlaylist() {
+        val current = _state.value
+        val items = current.playlist?.items?.filter { it.url in current.selectedPlaylistUrls }.orEmpty()
+        if (items.isEmpty()) return
+        enqueueBatch(
+            entries = items.map { item ->
+                BatchQueueEntry(
+                    url = item.url,
+                    title = item.title,
+                    thumbnailUrl = item.thumbnailUrl,
+                    mediaId = item.id.takeIf(String::isNotBlank),
+                )
+            },
+            source = "playlist",
+        )
+    }
+
+    private fun enqueueBatch(entries: List<BatchQueueEntry>, source: String) {
+        val current = _state.value
+        val preset = if (current.selectedKind == DownloadKind.AUDIO) {
+            QuickQualityPreset.AUDIO_BEST
+        } else {
+            QuickQualityMatcher.presetFromFormatId(current.selectedQuickPresetId)
+                ?.takeIf { it.kind == DownloadKind.VIDEO }
+                ?: QuickQualityPreset.P720
+        }
+        viewModelScope.launch {
+            val createdTasks = enqueueMutex.withLock {
+                val existingTasks = repository.tasks.first()
+                val currentSettings = repository.settings.first()
+                val added = mutableListOf<DownloadTask>()
+                val now = System.currentTimeMillis()
+                entries.forEachIndexed { idx, entry ->
+                    val duplicate = existingTasks.any { existing ->
+                        (existing.isActive || existing.status == DownloadStatus.PAUSED) &&
+                            existing.sourceUrl == entry.url &&
+                            existing.formatId == preset.formatId &&
+                            existing.kind == preset.kind
+                    }
+                    if (!duplicate) {
+                        val task = DownloadTask(
+                            id = UUID.randomUUID().toString(),
+                            mediaId = entry.mediaId,
+                            sourceUrl = entry.url,
+                            title = entry.title,
+                            thumbnailUrl = entry.thumbnailUrl,
+                            formatId = preset.formatId,
+                            formatLabel = preset.defaultLabel,
+                            formatHasAudio = true,
+                            kind = preset.kind,
+                            fileNameMode = currentSettings.fileNameMode,
+                            createdAt = now + idx,
+                        )
+                        repository.upsertTask(task)
+                        added += task
+                    }
+                }
+                added
+            }
+            if (createdTasks.isEmpty()) {
+                _events.emit(UiEvent(R.string.download_already_queued))
+                return@launch
+            }
+            AppTelemetry.logEvent(
+                "batch_download_enqueued",
+                mapOf("source" to source, "count" to createdTasks.size, "preset" to preset.defaultLabel),
+            )
+            try {
+                DownloadController.enqueue(app, createdTasks.first().id)
+                _events.emit(UiEvent(R.string.batch_downloads_added, createdTasks.size.toString()))
+            } catch (error: Throwable) {
+                if (error is CancellationException) throw error
+                createdTasks.forEach { t ->
+                    repository.updateTask(t.id) { saved ->
+                        saved.copy(status = DownloadStatus.FAILED, error = app.getString(R.string.download_failed_user))
+                    }
+                }
+                _events.emit(UiEvent(R.string.download_failed))
+            }
+        }
+    }
+
     fun enqueueSelectedDownload() {
         val current = _state.value
         val media = current.media ?: return
@@ -341,6 +666,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _events.emit(UiEvent(R.string.download_already_queued))
                 return@launch
             }
+            AppTelemetry.logEvent(
+                "download_enqueued",
+                mapOf("kind" to task.kind.name.lowercase(), "format_label" to task.formatLabel, "mode" to "exact"),
+            )
             try {
                 DownloadController.enqueue(app, task.id)
                 _events.emit(UiEvent(R.string.download_added_to_queue))
@@ -356,6 +685,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun enqueueQuickPresetDownload() {
         val current = _state.value
+        if (current.detectedLinks.size >= 2) {
+            enqueueSelectedBatchLinks()
+            return
+        }
+        if (current.playlist != null) {
+            enqueueSelectedPlaylist()
+            return
+        }
         if (current.media != null) {
             enqueueSelectedDownload()
             return
@@ -400,6 +737,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _events.emit(UiEvent(R.string.download_already_queued))
                 return@launch
             }
+            AppTelemetry.logEvent(
+                "download_enqueued",
+                mapOf("kind" to task.kind.name.lowercase(), "format_label" to task.formatLabel, "mode" to "quick"),
+            )
             try {
                 DownloadController.enqueue(app, task.id)
                 _events.emit(UiEvent(R.string.download_added_to_queue))
@@ -457,6 +798,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 "video_unavailable" -> app.getString(R.string.error_video_unavailable)
                 "video_too_long" -> app.getString(R.string.error_video_too_long)
                 "rate_limited" -> app.getString(R.string.error_rate_limited)
+                "playlist_empty" -> app.getString(R.string.playlist_empty)
                 else -> app.getString(R.string.analysis_failed)
             }
         }

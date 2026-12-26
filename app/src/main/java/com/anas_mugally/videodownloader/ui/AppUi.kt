@@ -47,6 +47,7 @@ data class AppLaunchData(
     val play: Boolean = false,
     val browserUrl: String? = null,
     val pendingVideoUrl: String? = null,
+    val deepLinkUrl: String? = null,
     val sequence: Long = 0L,
 )
 
@@ -64,6 +65,7 @@ private enum class AppDestination(
 @Composable
 fun AllVideoDownloaderApp(
     launchData: AppLaunchData,
+    foregroundFocusSequence: Long = 0L,
     viewModel: MainViewModel,
 ) {
     val context = LocalContext.current
@@ -76,8 +78,8 @@ fun AllVideoDownloaderApp(
     var destination by remember { mutableStateOf(AppDestination.HOME) }
     var handledPlaySequence by remember { mutableLongStateOf(Long.MIN_VALUE) }
     var handledBrowserSequence by remember { mutableLongStateOf(Long.MIN_VALUE) }
-    var enqueueAfterPermission by remember { mutableStateOf(false) }
-    var enqueueQuickAfterPermission by remember { mutableStateOf(false) }
+    var handledDeepLinkSequence by remember { mutableLongStateOf(Long.MIN_VALUE) }
+    var pendingDownloadAction by remember { mutableStateOf<(() -> Unit)?>(null) }
     var notificationsGranted by remember {
         mutableStateOf(
             Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
@@ -89,26 +91,40 @@ fun AllVideoDownloaderApp(
         ActivityResultContracts.RequestPermission(),
     ) { granted ->
         notificationsGranted = granted
-        if (enqueueQuickAfterPermission) {
-            enqueueQuickAfterPermission = false
-            enqueueAfterPermission = false
-            viewModel.enqueueQuickPresetDownload()
-            destination = AppDestination.DOWNLOADS
-        } else if (enqueueAfterPermission) {
-            enqueueAfterPermission = false
-            viewModel.enqueueSelectedDownload()
-            destination = AppDestination.DOWNLOADS
+        pendingDownloadAction?.let { action ->
+            pendingDownloadAction = null
+            action()
         }
+    }
+
+    LaunchedEffect(destination) {
+        com.anas_mugally.videodownloader.data.AppTelemetry.logScreen(destination.name.lowercase())
+    }
+
+    // Legitimate foreground-only clipboard check when the app gains window focus.
+    LaunchedEffect(foregroundFocusSequence) {
+        if (foregroundFocusSequence <= 0L) return@LaunchedEffect
+        val clipText = runCatching {
+            val clipboard = context.getSystemService(android.content.ClipboardManager::class.java)
+            clipboard?.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()
+        }.getOrNull()
+        viewModel.checkForegroundClipboard(clipText)
     }
 
     LaunchedEffect(launchData.sequence, tasks) {
         if (launchData.screen == MainActivity.SCREEN_DOWNLOADS) destination = AppDestination.DOWNLOADS
+        if (launchData.screen == MainActivity.SCREEN_SETTINGS) destination = AppDestination.SETTINGS
         if (launchData.screen == MainActivity.SCREEN_BROWSER && launchData.sequence != handledBrowserSequence) {
             handledBrowserSequence = launchData.sequence
             launchData.browserUrl?.let { targetUrl ->
                 viewModel.openBrowserUrl(targetUrl, launchData.pendingVideoUrl)
             }
             destination = AppDestination.BROWSER
+        }
+        if (!launchData.deepLinkUrl.isNullOrBlank() && launchData.sequence != handledDeepLinkSequence) {
+            handledDeepLinkSequence = launchData.sequence
+            viewModel.consumeTextOrLinks(launchData.deepLinkUrl, autoAnalyzeSingle = true)
+            destination = AppDestination.HOME
         }
         if (launchData.play && launchData.sequence != handledPlaySequence && launchData.taskId != null) {
             val task = tasks.firstOrNull { it.id == launchData.taskId && it.outputUri != null }
@@ -129,26 +145,41 @@ fun AllVideoDownloaderApp(
         }
     }
 
-    val requestDownload = {
+    fun runWithNotificationPermission(action: () -> Unit) {
         val needsPermission = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         if (needsPermission) {
-            enqueueAfterPermission = true
+            pendingDownloadAction = action
             notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
         } else {
+            action()
+        }
+    }
+
+    val requestDownload = {
+        runWithNotificationPermission {
             viewModel.enqueueSelectedDownload()
             destination = AppDestination.DOWNLOADS
         }
     }
 
     val requestQuickDownload = {
-        val needsPermission = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-        if (needsPermission) {
-            enqueueQuickAfterPermission = true
-            notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
-        } else {
+        runWithNotificationPermission {
             viewModel.enqueueQuickPresetDownload()
+            destination = AppDestination.DOWNLOADS
+        }
+    }
+
+    val requestBatchDownload = {
+        runWithNotificationPermission {
+            viewModel.enqueueSelectedBatchLinks()
+            destination = AppDestination.DOWNLOADS
+        }
+    }
+
+    val requestPlaylistDownload = {
+        runWithNotificationPermission {
+            viewModel.enqueueSelectedPlaylist()
             destination = AppDestination.DOWNLOADS
         }
     }
@@ -196,6 +227,17 @@ fun AllVideoDownloaderApp(
                 ad = currentAd,
                 onUrlChange = viewModel::setUrl,
                 onAnalyze = viewModel::analyze,
+                onLoadPlaylist = { viewModel.loadPlaylist(state.url) },
+                onApplyClipboardBanner = viewModel::applyClipboardBanner,
+                onDismissClipboardBanner = viewModel::dismissClipboardBanner,
+                onToggleDetectedLink = viewModel::toggleDetectedLink,
+                onSelectAllDetectedLinks = viewModel::selectAllDetectedLinks,
+                onOpenSingleDetectedLink = viewModel::openSingleDetectedLink,
+                onDownloadSelectedBatchLinks = requestBatchDownload,
+                onTogglePlaylistItem = viewModel::togglePlaylistItem,
+                onSelectAllPlaylistItems = viewModel::selectAllPlaylistItems,
+                onOpenSinglePlaylistItem = viewModel::openSinglePlaylistItem,
+                onDownloadSelectedPlaylist = requestPlaylistDownload,
                 onKindSelected = viewModel::selectKind,
                 onQuickPresetSelected = viewModel::selectQuickPreset,
                 onQuickDownload = requestQuickDownload,

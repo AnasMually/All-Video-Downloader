@@ -67,6 +67,46 @@ enum class LoginPlatform(
         cookieDomains = listOf("vimeo.com"),
         authCookieNames = setOf("vimeo", "vuid"),
     ),
+    DAILYMOTION(
+        id = "dailymotion",
+        displayName = "Dailymotion",
+        homeUrl = "https://www.dailymotion.com/",
+        loginUrl = "https://www.dailymotion.com/signin",
+        cookieDomains = listOf("dailymotion.com"),
+        authCookieNames = setOf("access_token", "sid"),
+    ),
+    TWITCH(
+        id = "twitch",
+        displayName = "Twitch",
+        homeUrl = "https://m.twitch.tv/",
+        loginUrl = "https://www.twitch.tv/login",
+        cookieDomains = listOf("twitch.tv"),
+        authCookieNames = setOf("auth-token", "login"),
+    ),
+    PINTEREST(
+        id = "pinterest",
+        displayName = "Pinterest",
+        homeUrl = "https://www.pinterest.com/",
+        loginUrl = "https://www.pinterest.com/login/",
+        cookieDomains = listOf("pinterest.com"),
+        authCookieNames = setOf("_pinterest_sess", "_auth"),
+    ),
+    THREADS(
+        id = "threads",
+        displayName = "Threads",
+        homeUrl = "https://www.threads.net/",
+        loginUrl = "https://www.threads.net/login",
+        cookieDomains = listOf("threads.net", "threads.com", "instagram.com"),
+        authCookieNames = setOf("sessionid", "ds_user_id"),
+    ),
+    SOUNDCLOUD(
+        id = "soundcloud",
+        displayName = "SoundCloud",
+        homeUrl = "https://m.soundcloud.com/",
+        loginUrl = "https://soundcloud.com/signin",
+        cookieDomains = listOf("soundcloud.com"),
+        authCookieNames = setOf("oauth_token"),
+    ),
 }
 
 object PlatformCookieManager {

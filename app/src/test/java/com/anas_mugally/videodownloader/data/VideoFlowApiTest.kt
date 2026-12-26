@@ -135,4 +135,65 @@ class VideoFlowApiTest {
             ready.downloadUrl,
         )
     }
+
+    @Test
+    fun parsePlaylistInfoParsesItemsAndMetadata() {
+        val api = VideoFlowApi()
+        val root = JSONObject()
+            .put("ok", true)
+            .put("platform", "youtube")
+            .put(
+                "playlist",
+                JSONObject()
+                    .put("id", "PL12345")
+                    .put("title", "Kotlin Course")
+                    .put("uploader", "Dev Channel")
+                    .put("webpage_url", "https://www.youtube.com/playlist?list=PL12345")
+                    .put("total_count", 2)
+                    .put(
+                        "items",
+                        JSONArray()
+                            .put(
+                                JSONObject()
+                                    .put("index", 1)
+                                    .put("id", "vid1")
+                                    .put("title", "Intro")
+                                    .put("url", "https://www.youtube.com/watch?v=vid1")
+                                    .put("duration", 125)
+                                    .put("thumbnail", "https://i.ytimg.com/vi/vid1/hqdefault.jpg")
+                                    .put("uploader", "Dev Channel"),
+                            )
+                            .put(
+                                JSONObject()
+                                    .put("index", 2)
+                                    .put("id", "vid2")
+                                    .put("title", "Coroutines")
+                                    .put("url", "https://www.youtube.com/watch?v=vid2")
+                                    .put("duration", 340),
+                            ),
+                    ),
+            )
+        val parsed = api.parsePlaylistInfo("https://www.youtube.com/playlist?list=PL12345", root)
+        assertEquals("PL12345", parsed.id)
+        assertEquals("Kotlin Course", parsed.title)
+        assertEquals("Dev Channel", parsed.uploader)
+        assertEquals(2, parsed.totalCount)
+        assertEquals(2, parsed.items.size)
+        assertEquals("https://www.youtube.com/watch?v=vid1", parsed.items[0].url)
+        assertEquals(125L, parsed.items[0].durationSeconds)
+        assertEquals("https://i.ytimg.com/vi/vid1/hqdefault.jpg", parsed.items[0].thumbnailUrl)
+        assertNull(parsed.items[1].thumbnailUrl)
+    }
+
+    @Test(expected = IllegalStateException::class)
+    fun parsePlaylistInfoRejectsEmptyPlaylist() {
+        val root = JSONObject().put(
+            "playlist",
+            JSONObject()
+                .put("id", "PLempty")
+                .put("title", "Empty")
+                .put("items", JSONArray()),
+        )
+        VideoFlowApi().parsePlaylistInfo("https://www.youtube.com/playlist?list=PLempty", root)
+    }
 }

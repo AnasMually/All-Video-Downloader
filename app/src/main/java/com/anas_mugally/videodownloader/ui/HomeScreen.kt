@@ -52,6 +52,7 @@ import com.anas_mugally.videodownloader.data.LoginPlatform
 import com.anas_mugally.videodownloader.domain.DownloadKind
 import com.anas_mugally.videodownloader.domain.MediaFormat
 import com.anas_mugally.videodownloader.domain.QuickQualityPreset
+import com.anas_mugally.videodownloader.domain.UrlTools
 import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -62,6 +63,17 @@ fun HomeScreen(
     engineState: EngineState,
     onUrlChange: (String) -> Unit,
     onAnalyze: () -> Unit,
+    onLoadPlaylist: () -> Unit,
+    onApplyClipboardBanner: () -> Unit,
+    onDismissClipboardBanner: () -> Unit,
+    onToggleDetectedLink: (String) -> Unit,
+    onSelectAllDetectedLinks: (Boolean) -> Unit,
+    onOpenSingleDetectedLink: (String) -> Unit,
+    onDownloadSelectedBatchLinks: () -> Unit,
+    onTogglePlaylistItem: (String) -> Unit,
+    onSelectAllPlaylistItems: (Boolean) -> Unit,
+    onOpenSinglePlaylistItem: (String) -> Unit,
+    onDownloadSelectedPlaylist: () -> Unit,
     onKindSelected: (DownloadKind) -> Unit,
     onQuickPresetSelected: (QuickQualityPreset) -> Unit,
     onQuickDownload: () -> Unit,
@@ -90,6 +102,16 @@ fun HomeScreen(
                 text = stringResource(R.string.supported_platforms),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+        }
+
+        if (state.clipboardBannerUrls.isNotEmpty()) {
+            item {
+                ClipboardBannerCard(
+                    urls = state.clipboardBannerUrls,
+                    onApply = onApplyClipboardBanner,
+                    onDismiss = onDismissClipboardBanner,
+                )
+            }
         }
 
         if (engineState.initializing) {
@@ -148,11 +170,11 @@ fun HomeScreen(
         item {
             Button(
                 onClick = onAnalyze,
-                enabled = !state.analyzing && state.url.isNotBlank(),
+                enabled = !state.analyzing && !state.loadingPlaylist && state.url.isNotBlank(),
                 modifier = Modifier.fillMaxWidth().height(56.dp),
                 shape = RoundedCornerShape(18.dp),
             ) {
-                if (state.analyzing) {
+                if (state.analyzing || state.loadingPlaylist) {
                     CircularProgressIndicator(
                         modifier = Modifier.size(22.dp),
                         color = MaterialTheme.colorScheme.onPrimary,
@@ -163,7 +185,47 @@ fun HomeScreen(
                     Icon(painterResource(R.drawable.ic_search), contentDescription = null)
                     Spacer(Modifier.width(8.dp))
                 }
-                Text(if (state.analyzing) stringResource(R.string.analyzing_link) else stringResource(R.string.show_qualities))
+                Text(
+                    when {
+                        state.loadingPlaylist -> stringResource(R.string.loading_playlist)
+                        state.analyzing -> stringResource(R.string.analyzing_link)
+                        else -> stringResource(R.string.show_qualities)
+                    },
+                )
+            }
+        }
+
+        if (state.detectedLinks.size >= 2) {
+            item {
+                MultiLinkPickerCard(
+                    links = state.detectedLinks,
+                    selectedUrls = state.selectedBatchUrls,
+                    selectedKind = state.selectedKind,
+                    selectedPresetId = state.selectedQuickPresetId,
+                    onToggleLink = onToggleDetectedLink,
+                    onSelectAll = onSelectAllDetectedLinks,
+                    onOpenSingle = onOpenSingleDetectedLink,
+                    onKindSelected = onKindSelected,
+                    onPresetSelected = onQuickPresetSelected,
+                    onDownloadSelected = onDownloadSelectedBatchLinks,
+                )
+            }
+        }
+
+        state.playlist?.let { playlist ->
+            item {
+                PlaylistPickerCard(
+                    playlist = playlist,
+                    selectedUrls = state.selectedPlaylistUrls,
+                    selectedKind = state.selectedKind,
+                    selectedPresetId = state.selectedQuickPresetId,
+                    onToggleItem = onTogglePlaylistItem,
+                    onSelectAll = onSelectAllPlaylistItems,
+                    onOpenSingle = onOpenSinglePlaylistItem,
+                    onKindSelected = onKindSelected,
+                    onPresetSelected = onQuickPresetSelected,
+                    onDownloadSelected = onDownloadSelectedPlaylist,
+                )
             }
         }
 
@@ -243,6 +305,13 @@ fun HomeScreen(
                                         style = MaterialTheme.typography.labelMedium,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
+                                }
+                            }
+                            if (UrlTools.isPlaylistUrl(state.url)) {
+                                TextButton(onClick = onLoadPlaylist) {
+                                    Icon(painterResource(R.drawable.ic_movie), contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(stringResource(R.string.load_full_playlist))
                                 }
                             }
                         }

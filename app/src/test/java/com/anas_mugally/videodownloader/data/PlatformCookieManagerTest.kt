@@ -18,7 +18,15 @@ class PlatformCookieManagerTest {
         assertEquals(LoginPlatform.TIKTOK, PlatformCookieManager.platformForUrl("https://vt.tiktok.com/ZSGhoSLtb/"))
         assertEquals(LoginPlatform.REDDIT, PlatformCookieManager.platformForUrl("https://www.reddit.com/r/aww/comments/1/x/"))
         assertEquals(LoginPlatform.VIMEO, PlatformCookieManager.platformForUrl("https://vimeo.com/76979871"))
+        assertEquals(LoginPlatform.DAILYMOTION, PlatformCookieManager.platformForUrl("https://www.dailymotion.com/video/x8abc"))
+        assertEquals(LoginPlatform.TWITCH, PlatformCookieManager.platformForUrl("https://www.twitch.tv/videos/12345"))
+        assertEquals(LoginPlatform.PINTEREST, PlatformCookieManager.platformForUrl("https://www.pinterest.com/pin/12345/"))
+        assertEquals(LoginPlatform.THREADS, PlatformCookieManager.platformForUrl("https://www.threads.net/@user/post/abc"))
+        assertEquals(LoginPlatform.SOUNDCLOUD, PlatformCookieManager.platformForUrl("https://soundcloud.com/artist/track"))
         assertNull(PlatformCookieManager.platformForUrl("https://example.org/video"))
+        // Ensure AppTelemetry stays safe in JVM unit test environments without Android runtime
+        AppTelemetry.logEvent("unit_test_event", mapOf("k" to "v"))
+        AppTelemetry.recordNonFatal("unit_test_tag", RuntimeException("test"))
     }
 
     @Test

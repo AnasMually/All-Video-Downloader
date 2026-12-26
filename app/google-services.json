@@ -1,0 +1,49 @@
+{
+  "project_info": {
+    "project_number": "1086880064713",
+    "firebase_url": "https://videodownloader-adead-default-rtdb.firebaseio.com",
+    "project_id": "videodownloader-adead",
+    "storage_bucket": "videodownloader-adead.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:1086880064713:android:f7b0898573b87c9a12d918",
+        "android_client_info": {
+          "package_name": "com.anas_mugally.videodownloader"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyCi-T6ZhbT--ImU7rNrM6DZQ1HRSLfn0us"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    },
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:1086880064713:android:d0b313c6124bee4b12d918",
+        "android_client_info": {
+          "package_name": "video.downloader.videodownloaderforfacebook.videodownloader"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyCi-T6ZhbT--ImU7rNrM6DZQ1HRSLfn0us"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

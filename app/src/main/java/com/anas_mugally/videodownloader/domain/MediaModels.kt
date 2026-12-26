@@ -50,3 +50,22 @@ enum class DownloadKind {
     VIDEO,
     AUDIO,
 }
+
+data class PlaylistItem(
+    val index: Int,
+    val id: String,
+    val title: String,
+    val url: String,
+    val durationSeconds: Long? = null,
+    val thumbnailUrl: String? = null,
+    val uploader: String? = null,
+)
+
+data class PlaylistInfo(
+    val id: String,
+    val title: String,
+    val uploader: String? = null,
+    val webpageUrl: String,
+    val totalCount: Int,
+    val items: List<PlaylistItem>,
+)

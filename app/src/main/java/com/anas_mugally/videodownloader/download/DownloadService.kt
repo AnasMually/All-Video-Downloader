@@ -14,6 +14,7 @@ import androidx.annotation.RequiresApi
 import com.anas_mugally.videodownloader.VideoDownloaderApp
 import com.anas_mugally.videodownloader.data.ApiException
 import com.anas_mugally.videodownloader.data.AppRepository
+import com.anas_mugally.videodownloader.data.AppTelemetry
 import com.anas_mugally.videodownloader.data.MediaStream
 import com.anas_mugally.videodownloader.data.PlatformCookieManager
 import com.anas_mugally.videodownloader.data.ResolvedDownload
@@ -301,6 +302,10 @@ class DownloadService : Service() {
             }
             DownloadController.cleanTaskFiles(this, taskId)
             repository.task(taskId)?.let { completed ->
+                AppTelemetry.logEvent(
+                    "download_completed",
+                    mapOf("kind" to completed.kind.name.lowercase(), "format_label" to completed.formatLabel),
+                )
                 notificationManager.notify(
                     DownloadNotifications.resultNotificationId(taskId),
                     DownloadNotifications.completed(this, completed),
@@ -322,6 +327,16 @@ class DownloadService : Service() {
                         }
                     } else {
                         val message = readableError(error)
+                        val errorCode = (error as? ApiException)?.code ?: error.javaClass.simpleName
+                        AppTelemetry.logEvent(
+                            "download_failed",
+                            mapOf("kind" to taskSnapshot.kind.name.lowercase(), "error_code" to errorCode),
+                        )
+                        AppTelemetry.recordNonFatal(
+                            "download_failed",
+                            error,
+                            mapOf("kind" to taskSnapshot.kind.name.lowercase(), "error_code" to errorCode),
+                        )
                         repository.updateTask(taskId) { current ->
                             current.copy(status = DownloadStatus.FAILED, error = message)
                         }

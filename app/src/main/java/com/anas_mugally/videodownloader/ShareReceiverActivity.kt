@@ -1,5 +1,6 @@
 package com.anas_mugally.videodownloader
 
+import android.content.ClipboardManager
 import android.content.Intent
 import android.os.Bundle
 import android.view.Gravity
@@ -15,14 +16,22 @@ import com.anas_mugally.videodownloader.ui.MainViewModel
 import com.anas_mugally.videodownloader.ui.SharedLinkSheet
 import com.anas_mugally.videodownloader.ui.theme.DownloaderTheme
 
-/** Compact share target that keeps the source app visible behind a Material sheet. */
+/** Compact share / text-selection / Quick-Tile target keeping the source app visible behind a Material sheet. */
 class ShareReceiverActivity : ComponentActivity() {
     private var sharedText by mutableStateOf("")
+    private var pendingClipboardRead = false
+    private var waitingForClipboard by mutableStateOf(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setFinishOnTouchOutside(true)
-        sharedText = intent.sharedText()
+        val initial = intent.sharedText()
+        if (initial.isNotBlank()) {
+            sharedText = initial
+        } else if (intent.getBooleanExtra(EXTRA_READ_CLIPBOARD, false)) {
+            pendingClipboardRead = true
+            waitingForClipboard = true
+        }
         setContent {
             val mainViewModel: MainViewModel = viewModel()
             val settings by mainViewModel.settings.collectAsStateWithLifecycle()
@@ -32,6 +41,7 @@ class ShareReceiverActivity : ComponentActivity() {
             ) {
                 SharedLinkSheet(
                     sharedText = sharedText,
+                    waitingForClipboard = waitingForClipboard,
                     viewModel = mainViewModel,
                     onDismiss = ::closeShareTask,
                 )
@@ -48,12 +58,30 @@ class ShareReceiverActivity : ComponentActivity() {
         window.setGravity(Gravity.BOTTOM)
     }
 
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus && pendingClipboardRead) {
+            pendingClipboardRead = false
+            waitingForClipboard = false
+            val clipText = runCatching {
+                val cm = getSystemService(ClipboardManager::class.java)
+                cm?.primaryClip?.getItemAt(0)?.coerceToText(this)?.toString().orEmpty()
+            }.getOrDefault("")
+            sharedText = clipText
+        }
+    }
+
     private fun closeShareTask() {
         if (isTaskRoot) finishAndRemoveTask() else finish()
     }
 
-    private fun Intent.sharedText(): String = takeIf { action == Intent.ACTION_SEND }
-        ?.getCharSequenceExtra(Intent.EXTRA_TEXT)
-        ?.toString()
-        .orEmpty()
+    private fun Intent.sharedText(): String = when (action) {
+        Intent.ACTION_SEND -> getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString().orEmpty()
+        Intent.ACTION_PROCESS_TEXT -> getCharSequenceExtra(Intent.EXTRA_PROCESS_TEXT)?.toString().orEmpty()
+        else -> getStringExtra(Intent.EXTRA_TEXT).orEmpty()
+    }
+
+    companion object {
+        const val EXTRA_READ_CLIPBOARD = "read_clipboard_on_focus"
+    }
 }
