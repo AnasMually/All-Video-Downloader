@@ -13,8 +13,8 @@ android {
         applicationId = "com.anas_mugally.videodownloader"
         minSdk = 29
         targetSdk = 36
-        versionCode = 19
-        versionName = "1.9.0"
+        versionCode = 20
+        versionName = "1.10.0"
         vectorDrawables.useSupportLibrary = true
 
         buildConfigField(
@@ -61,6 +61,8 @@ dependencies {
     val composeBom = platform("androidx.compose:compose-bom:2024.09.03")
     implementation(composeBom)
     implementation("androidx.core:core-ktx:1.15.0")
+    implementation("androidx.fragment:fragment-ktx:1.8.5")
+    implementation("androidx.biometric:biometric:1.1.0")
     implementation("androidx.activity:activity-compose:1.9.3")
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.7")
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.7")
@@ -74,7 +76,10 @@ dependencies {
     implementation("androidx.media3:media3-exoplayer:1.5.1")
     implementation("androidx.media3:media3-exoplayer-hls:1.5.1")
     implementation("androidx.media3:media3-exoplayer-dash:1.5.1")
+    implementation("androidx.media3:media3-ui:1.5.1")
     implementation("io.coil-kt:coil-compose:2.7.0")
+    // Pure-Java LAME MP3 encoder (zero native binaries / zero FFmpeg)
+    implementation("de.sciss:jump3r:1.0.5")
 
     // Firebase Analytics, Crashlytics & Cloud Messaging (BoM 33.7.0 stays Kotlin 1.9.x compatible)
     val firebaseBom = platform("com.google.firebase:firebase-bom:33.7.0")

@@ -76,6 +76,7 @@ fun DownloadsScreen(
     onClearFinished: () -> Unit,
     onPlay: (DownloadTask) -> Unit,
     onShare: (DownloadTask) -> Unit,
+    onOpenVault: () -> Unit,
 ) {
     var searchQuery by remember { mutableStateOf("") }
     var selectedFilter by remember { mutableStateOf(DownloadFilter.ALL) }
@@ -242,6 +243,7 @@ fun DownloadsScreen(
                 onDelete = { onDelete(task.id) },
                 onPlay = { onPlay(task) },
                 onShare = { onShare(task) },
+                onOpenVault = onOpenVault,
             )
         }
     }
@@ -259,6 +261,7 @@ private fun DownloadTaskCard(
     onDelete: () -> Unit,
     onPlay: () -> Unit,
     onShare: () -> Unit,
+    onOpenVault: () -> Unit,
 ) {
     Card(
         modifier = modifier.fillMaxWidth(),
@@ -305,6 +308,42 @@ private fun DownloadTaskCard(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                    if (task.saveToVault || task.hasTrimRange) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            if (task.saveToVault) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(
+                                        painter = painterResource(R.drawable.ic_lock),
+                                        contentDescription = null,
+                                        modifier = Modifier.size(13.dp),
+                                        tint = MaterialTheme.colorScheme.primary,
+                                    )
+                                    Spacer(Modifier.width(3.dp))
+                                    Text(
+                                        text = stringResource(R.string.private_vault),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.primary,
+                                    )
+                                }
+                            }
+                            if (task.hasTrimRange) {
+                                val startSec = (task.trimStartMs ?: 0L) / 1_000L
+                                val endSec = (task.trimEndMs ?: 0L) / 1_000L
+                                Text(
+                                    text = stringResource(
+                                        R.string.trim_badge,
+                                        formatClipTime(startSec),
+                                        formatClipTime(endSec),
+                                    ),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.tertiary,
+                                )
+                            }
+                        }
+                    }
                     Text(
                         text = DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT)
                             .format(Date(task.createdAt)),
@@ -395,15 +434,27 @@ private fun DownloadTaskCard(
                     }
 
                     DownloadStatus.COMPLETED -> {
-                        Button(onClick = onPlay) {
-                            Icon(painterResource(R.drawable.ic_play), contentDescription = null)
-                            Spacer(Modifier.width(6.dp))
-                            Text(stringResource(R.string.play))
-                        }
-                        FilledTonalButton(onClick = onShare) {
-                            Icon(painterResource(R.drawable.ic_share), contentDescription = null)
-                            Spacer(Modifier.width(6.dp))
-                            Text(stringResource(R.string.share))
+                        if (task.saveToVault) {
+                            Button(onClick = onOpenVault) {
+                                Icon(
+                                    painterResource(R.drawable.ic_lock),
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text(stringResource(R.string.open_vault))
+                            }
+                        } else {
+                            Button(onClick = onPlay) {
+                                Icon(painterResource(R.drawable.ic_play), contentDescription = null)
+                                Spacer(Modifier.width(6.dp))
+                                Text(stringResource(R.string.play))
+                            }
+                            FilledTonalButton(onClick = onShare) {
+                                Icon(painterResource(R.drawable.ic_share), contentDescription = null)
+                                Spacer(Modifier.width(6.dp))
+                                Text(stringResource(R.string.share))
+                            }
                         }
                         TextButton(onClick = onDelete) {
                             Icon(painterResource(R.drawable.ic_delete), contentDescription = null)

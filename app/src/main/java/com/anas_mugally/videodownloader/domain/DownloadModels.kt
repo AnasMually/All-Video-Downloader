@@ -13,6 +13,10 @@ data class DownloadTask(
     val audioTrackLabel: String? = null,
     val kind: DownloadKind,
     val fileNameMode: FileNameMode,
+    val audioOutputFormat: AudioOutputFormat = AudioOutputFormat.M4A,
+    val trimStartMs: Long? = null,
+    val trimEndMs: Long? = null,
+    val saveToVault: Boolean = false,
     val status: DownloadStatus = DownloadStatus.QUEUED,
     val progress: Int = 0,
     val downloadedBytes: Long? = null,
@@ -30,11 +34,14 @@ data class DownloadTask(
         get() = status == DownloadStatus.QUEUED || status == DownloadStatus.WAITING_FOR_WIFI || status == DownloadStatus.DOWNLOADING
     val canRetry: Boolean
         get() = status == DownloadStatus.FAILED || status == DownloadStatus.CANCELLED
+    val hasTrimRange: Boolean
+        get() = trimStartMs != null && trimEndMs != null && trimEndMs > trimStartMs
 }
 
 enum class DownloadStatus { QUEUED, WAITING_FOR_WIFI, DOWNLOADING, PAUSED, COMPLETED, FAILED, CANCELLED }
 enum class ThemeMode { SYSTEM, LIGHT, DARK }
 enum class FileNameMode { TITLE, TITLE_AND_ID, MEDIA_ID }
+enum class AudioOutputFormat { M4A, MP3 }
 
 data class AppSettings(
     val wifiOnly: Boolean = false,
@@ -42,6 +49,15 @@ data class AppSettings(
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val outputFolder: String = DEFAULT_OUTPUT_FOLDER,
     val fileNameMode: FileNameMode = FileNameMode.TITLE_AND_ID,
+    val maxConcurrentDownloads: Int = DEFAULT_CONCURRENT_DOWNLOADS,
+    val maxSpeedKbps: Int = 0,
+    val defaultAudioFormat: AudioOutputFormat = AudioOutputFormat.M4A,
+    val vaultBiometricEnabled: Boolean = true,
 ) {
-    companion object { const val DEFAULT_OUTPUT_FOLDER = "All Video Downloader" }
+    companion object {
+        const val DEFAULT_OUTPUT_FOLDER = "All Video Downloader"
+        const val DEFAULT_CONCURRENT_DOWNLOADS = 2
+        const val MIN_CONCURRENT_DOWNLOADS = 1
+        const val MAX_CONCURRENT_DOWNLOADS = 3
+    }
 }

@@ -5,9 +5,11 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
+import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.anas_mugally.videodownloader.domain.AppSettings
+import com.anas_mugally.videodownloader.domain.AudioOutputFormat
 import com.anas_mugally.videodownloader.domain.DownloadFormatTools
 import com.anas_mugally.videodownloader.domain.DownloadStatus
 import com.anas_mugally.videodownloader.domain.DownloadTask
@@ -42,12 +44,21 @@ class AppRepository(context: Context) {
                 outputFolder = DownloadFormatTools.safeFolderName(
                     transformed.outputFolder,
                 ),
+                maxConcurrentDownloads = transformed.maxConcurrentDownloads.coerceIn(
+                    AppSettings.MIN_CONCURRENT_DOWNLOADS,
+                    AppSettings.MAX_CONCURRENT_DOWNLOADS,
+                ),
+                maxSpeedKbps = transformed.maxSpeedKbps.coerceAtLeast(0),
             )
             preferences[Keys.wifiOnly] = next.wifiOnly
             preferences[Keys.dynamicColor] = next.dynamicColor
             preferences[Keys.themeMode] = next.themeMode.name
             preferences[Keys.outputFolder] = next.outputFolder
             preferences[Keys.fileNameMode] = next.fileNameMode.name
+            preferences[Keys.maxConcurrentDownloads] = next.maxConcurrentDownloads
+            preferences[Keys.maxSpeedKbps] = next.maxSpeedKbps
+            preferences[Keys.defaultAudioFormat] = next.defaultAudioFormat.name
+            preferences[Keys.vaultBiometricEnabled] = next.vaultBiometricEnabled
         }
     }
 
@@ -117,6 +128,11 @@ class AppRepository(context: Context) {
                 preferences[Keys.outputFolder] ?: AppSettings.DEFAULT_OUTPUT_FOLDER,
             ),
             fileNameMode = preferences.enumValue(Keys.fileNameMode, FileNameMode.TITLE_AND_ID),
+            maxConcurrentDownloads = (preferences[Keys.maxConcurrentDownloads] ?: AppSettings.DEFAULT_CONCURRENT_DOWNLOADS)
+                .coerceIn(AppSettings.MIN_CONCURRENT_DOWNLOADS, AppSettings.MAX_CONCURRENT_DOWNLOADS),
+            maxSpeedKbps = (preferences[Keys.maxSpeedKbps] ?: 0).coerceAtLeast(0),
+            defaultAudioFormat = preferences.enumValue(Keys.defaultAudioFormat, AudioOutputFormat.M4A),
+            vaultBiometricEnabled = preferences[Keys.vaultBiometricEnabled] ?: true,
         )
     }
 
@@ -135,6 +151,10 @@ class AppRepository(context: Context) {
         val themeMode = stringPreferencesKey("theme_mode")
         val outputFolder = stringPreferencesKey("output_folder")
         val fileNameMode = stringPreferencesKey("file_name_mode")
+        val maxConcurrentDownloads = intPreferencesKey("max_concurrent_downloads")
+        val maxSpeedKbps = intPreferencesKey("max_speed_kbps")
+        val defaultAudioFormat = stringPreferencesKey("default_audio_format")
+        val vaultBiometricEnabled = booleanPreferencesKey("vault_biometric_enabled")
         val tasks = stringPreferencesKey("download_tasks_v1")
     }
 

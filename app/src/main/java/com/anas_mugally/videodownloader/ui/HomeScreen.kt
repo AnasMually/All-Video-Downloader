@@ -49,6 +49,7 @@ import coil.compose.AsyncImage
 import com.anas_mugally.videodownloader.R
 import com.anas_mugally.videodownloader.data.EngineState
 import com.anas_mugally.videodownloader.data.LoginPlatform
+import com.anas_mugally.videodownloader.domain.AudioOutputFormat
 import com.anas_mugally.videodownloader.domain.DownloadKind
 import com.anas_mugally.videodownloader.domain.MediaFormat
 import com.anas_mugally.videodownloader.domain.QuickQualityPreset
@@ -82,6 +83,10 @@ fun HomeScreen(
     onAudioTrackSelected: (String) -> Unit,
     onSubtitleSelected: (String) -> Unit,
     onSubtitleDownload: () -> Unit,
+    onAudioOutputFormatSelected: (AudioOutputFormat) -> Unit,
+    onTrimEnabledChanged: (Boolean) -> Unit,
+    onTrimRangeChanged: (Long, Long) -> Unit,
+    onSaveToVaultChanged: (Boolean) -> Unit,
     onDownload: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -210,6 +215,22 @@ fun HomeScreen(
                     onDownloadSelected = onDownloadSelectedBatchLinks,
                 )
             }
+            item {
+                TrimAndOptionsCard(
+                    selectedKind = state.selectedKind,
+                    audioOutputFormat = state.selectedAudioOutputFormat,
+                    onAudioOutputFormatSelected = onAudioOutputFormatSelected,
+                    durationSeconds = null,
+                    trimEnabled = false,
+                    trimStartSeconds = 0L,
+                    trimEndSeconds = 0L,
+                    onTrimEnabledChanged = {},
+                    onTrimRangeChanged = { _, _ -> },
+                    saveToVault = state.saveToVault,
+                    onSaveToVaultChanged = onSaveToVaultChanged,
+                    showTrim = false,
+                )
+            }
         }
 
         state.playlist?.let { playlist ->
@@ -225,6 +246,22 @@ fun HomeScreen(
                     onKindSelected = onKindSelected,
                     onPresetSelected = onQuickPresetSelected,
                     onDownloadSelected = onDownloadSelectedPlaylist,
+                )
+            }
+            item {
+                TrimAndOptionsCard(
+                    selectedKind = state.selectedKind,
+                    audioOutputFormat = state.selectedAudioOutputFormat,
+                    onAudioOutputFormatSelected = onAudioOutputFormatSelected,
+                    durationSeconds = null,
+                    trimEnabled = false,
+                    trimStartSeconds = 0L,
+                    trimEndSeconds = 0L,
+                    onTrimEnabledChanged = {},
+                    onTrimRangeChanged = { _, _ -> },
+                    saveToVault = state.saveToVault,
+                    onSaveToVaultChanged = onSaveToVaultChanged,
+                    showTrim = false,
                 )
             }
         }
@@ -243,6 +280,22 @@ fun HomeScreen(
                         modifier = Modifier.padding(16.dp),
                     )
                 }
+            }
+            item {
+                TrimAndOptionsCard(
+                    selectedKind = state.selectedKind,
+                    audioOutputFormat = state.selectedAudioOutputFormat,
+                    onAudioOutputFormatSelected = onAudioOutputFormatSelected,
+                    durationSeconds = null,
+                    trimEnabled = false,
+                    trimStartSeconds = 0L,
+                    trimEndSeconds = 0L,
+                    onTrimEnabledChanged = {},
+                    onTrimRangeChanged = { _, _ -> },
+                    saveToVault = state.saveToVault,
+                    onSaveToVaultChanged = onSaveToVaultChanged,
+                    showTrim = false,
+                )
             }
         }
 
@@ -386,14 +439,21 @@ fun HomeScreen(
                 }
             }
 
-            if (state.selectedKind == DownloadKind.AUDIO) {
-                item {
-                    Text(
-                        text = stringResource(R.string.m4a_media3_note),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
+            item {
+                TrimAndOptionsCard(
+                    selectedKind = state.selectedKind,
+                    audioOutputFormat = state.selectedAudioOutputFormat,
+                    onAudioOutputFormatSelected = onAudioOutputFormatSelected,
+                    durationSeconds = media.durationSeconds,
+                    trimEnabled = state.trimEnabled,
+                    trimStartSeconds = state.trimStartSeconds,
+                    trimEndSeconds = state.trimEndSeconds,
+                    onTrimEnabledChanged = onTrimEnabledChanged,
+                    onTrimRangeChanged = onTrimRangeChanged,
+                    saveToVault = state.saveToVault,
+                    onSaveToVaultChanged = onSaveToVaultChanged,
+                    showTrim = true,
+                )
             }
 
             item {

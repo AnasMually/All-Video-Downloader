@@ -20,11 +20,13 @@ import com.anas_mugally.videodownloader.data.PlatformCookieManager
 import com.anas_mugally.videodownloader.data.ResolvedDownload
 import com.anas_mugally.videodownloader.data.VideoFlowApi
 import com.anas_mugally.videodownloader.domain.AppSettings
+import com.anas_mugally.videodownloader.domain.AudioOutputFormat
 import com.anas_mugally.videodownloader.domain.DownloadFormatTools
 import com.anas_mugally.videodownloader.domain.DownloadKind
 import com.anas_mugally.videodownloader.domain.DownloadStatus
 import com.anas_mugally.videodownloader.domain.DownloadTask
 import com.anas_mugally.videodownloader.domain.QuickQualityMatcher
+import com.anas_mugally.videodownloader.vault.PrivateVaultManager
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
@@ -37,17 +39,20 @@ import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.roundToInt
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 internal data class ExpectedTransferSizes(
     val serverTotalBytes: Long?,
@@ -75,36 +80,45 @@ internal fun resolveExpectedBytes(
 class DownloadService : Service() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val requestedStops = ConcurrentHashMap<String, DownloadStatus>()
-    private val activeConnections = ConcurrentHashMap.newKeySet<HttpURLConnection>()
+    private val activeTaskJobs = ConcurrentHashMap<String, Job>()
+    private val taskConnections = ConcurrentHashMap<String, MutableSet<HttpURLConnection>>()
+    private val taskProcessors = ConcurrentHashMap<String, OnDeviceMediaProcessor>()
+    private val aggregateProgressStates = ConcurrentHashMap<String, AggregateProgressState>()
+    private val speedLimiter = DownloadSpeedLimiter()
+    private val queueSignal = Channel<Unit>(Channel.CONFLATED)
+    private val wakeLockGuard = Any()
+    private val foregroundGuard = Any()
 
     private lateinit var repository: AppRepository
     private lateinit var api: VideoFlowApi
+    private lateinit var vaultManager: PrivateVaultManager
     private lateinit var notificationManager: NotificationManager
     private lateinit var connectivityManager: ConnectivityManager
     private lateinit var downloadWakeLock: PowerManager.WakeLock
-    private lateinit var mediaProcessor: OnDeviceMediaProcessor
 
     private var queueJob: Job? = null
-    private var currentTaskId: String? = null
-    private var foregroundStarted = false
+    @Volatile private var foregroundStarted = false
     private var recoveredInterruptedTasks = false
-    private var aggregateProgressTaskId: String? = null
-    private var aggregateProgressOffsetBytes = 0L
-    private var aggregateProgressTotalBytes: Long? = null
 
     override fun onCreate() {
         super.onCreate()
         val app = application as VideoDownloaderApp
         repository = app.repository
         api = app.api
+        vaultManager = app.vaultManager
         notificationManager = getSystemService(NotificationManager::class.java)
         connectivityManager = getSystemService(ConnectivityManager::class.java)
-        mediaProcessor = OnDeviceMediaProcessor(this)
         downloadWakeLock = getSystemService(PowerManager::class.java).newWakeLock(
             PowerManager.PARTIAL_WAKE_LOCK,
             "$packageName:active-download",
         ).apply { setReferenceCounted(false) }
         DownloadNotifications.createChannels(this)
+        serviceScope.launch {
+            repository.settings.collect { currentSettings ->
+                speedLimiter.setLimitKbps(currentSettings.maxSpeedKbps)
+                queueSignal.trySend(Unit)
+            }
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -123,52 +137,63 @@ class DownloadService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
-        disconnectActiveConnections()
-        mediaProcessor.cancelActive()
-        if (downloadWakeLock.isHeld) downloadWakeLock.release()
+        disconnectAllConnections()
+        taskProcessors.values.forEach { runCatching { it.cancelActive() } }
+        taskProcessors.clear()
+        synchronized(wakeLockGuard) {
+            if (downloadWakeLock.isHeld) downloadWakeLock.release()
+        }
         serviceScope.cancel()
         super.onDestroy()
     }
 
     @RequiresApi(Build.VERSION_CODES.VANILLA_ICE_CREAM)
     override fun onTimeout(startId: Int, fgsType: Int) {
-        val activeId = currentTaskId
-        if (activeId != null) {
+        val activeIds = activeTaskJobs.keys.toList()
+        activeIds.forEach { activeId ->
             requestedStops[activeId] = DownloadStatus.FAILED
-            disconnectActiveConnections()
-            mediaProcessor.cancelActive()
+            disconnectTaskConnections(activeId)
+            taskProcessors[activeId]?.cancelActive()
             serviceScope.launch {
                 repository.updateTask(activeId) { task ->
-                    task.copy(status = DownloadStatus.FAILED, error = getString(com.anas_mugally.videodownloader.R.string.download_failed_user))
+                    task.copy(
+                        status = DownloadStatus.FAILED,
+                        error = getString(com.anas_mugally.videodownloader.R.string.download_failed_user),
+                    )
                 }
             }
         }
         stopForeground(STOP_FOREGROUND_REMOVE)
+        foregroundStarted = false
         stopSelf(startId)
     }
 
     private fun pauseTask(taskId: String) {
         requestedStops[taskId] = DownloadStatus.PAUSED
-        if (currentTaskId == taskId) {
-            disconnectActiveConnections()
-            mediaProcessor.cancelActive()
+        if (activeTaskJobs.containsKey(taskId)) {
+            disconnectTaskConnections(taskId)
+            taskProcessors[taskId]?.cancelActive()
         }
         serviceScope.launch {
             repository.updateTask(taskId) { task -> task.copy(status = DownloadStatus.PAUSED, error = null) }
+            queueSignal.trySend(Unit)
+            refreshActiveNotification()
             stopIfQueueIsIdle()
         }
     }
 
     private fun cancelTask(taskId: String) {
         requestedStops[taskId] = DownloadStatus.CANCELLED
-        val wasCurrent = currentTaskId == taskId
-        if (wasCurrent) {
-            disconnectActiveConnections()
-            mediaProcessor.cancelActive()
+        val wasActive = activeTaskJobs.containsKey(taskId)
+        if (wasActive) {
+            disconnectTaskConnections(taskId)
+            taskProcessors[taskId]?.cancelActive()
         }
         serviceScope.launch {
             repository.updateTask(taskId) { task -> task.copy(status = DownloadStatus.CANCELLED, error = null) }
-            if (!wasCurrent) DownloadController.cleanTaskFiles(this@DownloadService, taskId)
+            if (!wasActive) DownloadController.cleanTaskFiles(this@DownloadService, taskId)
+            queueSignal.trySend(Unit)
+            refreshActiveNotification()
             stopIfQueueIsIdle()
         }
     }
@@ -183,6 +208,7 @@ class DownloadService : Service() {
 
     @Synchronized
     private fun ensureQueueProcessing() {
+        queueSignal.trySend(Unit)
         if (queueJob?.isActive == true) return
         val newJob = serviceScope.launch {
             if (!recoveredInterruptedTasks) {
@@ -209,44 +235,102 @@ class DownloadService : Service() {
     private suspend fun processQueue() {
         try {
             while (serviceScope.isActive) {
-                val next = repository.tasks.first()
-                    .filter { it.status == DownloadStatus.QUEUED || it.status == DownloadStatus.WAITING_FOR_WIFI }
-                    .minByOrNull(DownloadTask::createdAt)
-                    ?: break
                 val settings = repository.settings.first()
-                if (!awaitSuitableNetwork(next, settings)) continue
-                val latestTask = repository.task(next.id) ?: continue
-                if (latestTask.status != DownloadStatus.QUEUED) continue
-                runDownload(latestTask, repository.settings.first())
+                speedLimiter.setLimitKbps(settings.maxSpeedKbps)
+                val maxConcurrent = settings.maxConcurrentDownloads.coerceIn(
+                    AppSettings.MIN_CONCURRENT_DOWNLOADS,
+                    AppSettings.MAX_CONCURRENT_DOWNLOADS,
+                )
+                val allTasks = repository.tasks.first()
+                val candidates = allTasks
+                    .filter {
+                        (it.status == DownloadStatus.QUEUED || it.status == DownloadStatus.WAITING_FOR_WIFI) &&
+                            !activeTaskJobs.containsKey(it.id)
+                    }
+                    .sortedBy(DownloadTask::createdAt)
+
+                if (candidates.isEmpty() && activeTaskJobs.isEmpty()) {
+                    break
+                }
+
+                if (candidates.isNotEmpty()) {
+                    if (!hasSuitableNetwork(settings.wifiOnly)) {
+                        candidates.forEach { candidate ->
+                            if (candidate.status != DownloadStatus.WAITING_FOR_WIFI) {
+                                repository.updateTask(candidate.id) { current ->
+                                    if (current.status == DownloadStatus.QUEUED) {
+                                        current.copy(status = DownloadStatus.WAITING_FOR_WIFI)
+                                    } else {
+                                        current
+                                    }
+                                }
+                            }
+                        }
+                        refreshActiveNotification()
+                        withTimeoutOrNull(NETWORK_POLL_INTERVAL_MS) { queueSignal.receive() }
+                        continue
+                    }
+
+                    val availableSlots = (maxConcurrent - activeTaskJobs.size).coerceAtLeast(0)
+                    if (availableSlots > 0) {
+                        candidates.take(availableSlots).forEach { candidate ->
+                            if (candidate.status == DownloadStatus.WAITING_FOR_WIFI) {
+                                repository.updateTask(candidate.id) { current ->
+                                    if (current.status == DownloadStatus.WAITING_FOR_WIFI) {
+                                        current.copy(status = DownloadStatus.QUEUED)
+                                    } else {
+                                        current
+                                    }
+                                }
+                            }
+                            val latest = repository.task(candidate.id)
+                            if (latest != null && latest.status == DownloadStatus.QUEUED && !activeTaskJobs.containsKey(latest.id)) {
+                                launchWorker(latest)
+                            }
+                        }
+                    }
+                }
+
+                withTimeoutOrNull(1_500L) { queueSignal.receive() }
             }
         } finally {
-            currentTaskId = null
             stopIfQueueIsIdle()
         }
     }
 
-    private suspend fun awaitSuitableNetwork(task: DownloadTask, settings: AppSettings): Boolean {
-        var currentSettings = settings
-        var latest = repository.task(task.id) ?: return false
-        if (latest.status != DownloadStatus.QUEUED && latest.status != DownloadStatus.WAITING_FOR_WIFI) return false
-        while (!hasSuitableNetwork(currentSettings.wifiOnly)) {
-            latest = repository.task(task.id) ?: return false
-            if (latest.status != DownloadStatus.QUEUED && latest.status != DownloadStatus.WAITING_FOR_WIFI) return false
-            repository.updateTask(task.id) { current -> current.copy(status = DownloadStatus.WAITING_FOR_WIFI) }
-            repository.task(task.id)?.let(::showActiveNotification)
-            delay(NETWORK_POLL_INTERVAL_MS)
-            currentSettings = repository.settings.first()
-        }
-        latest = repository.task(task.id) ?: return false
-        if (latest.status != DownloadStatus.QUEUED && latest.status != DownloadStatus.WAITING_FOR_WIFI) return false
-        repository.updateTask(task.id) { current ->
-            if (current.status == DownloadStatus.QUEUED || current.status == DownloadStatus.WAITING_FOR_WIFI) {
-                current.copy(status = DownloadStatus.QUEUED)
-            } else {
-                current
+    private fun launchWorker(taskSnapshot: DownloadTask) {
+        val taskId = taskSnapshot.id
+        val job = serviceScope.launch(start = CoroutineStart.LAZY) {
+            try {
+                val currentSettings = repository.settings.first()
+                runDownload(taskSnapshot, currentSettings)
+            } finally {
+                activeTaskJobs.remove(taskId)
+                syncWakeLock()
+                refreshActiveNotification()
+                queueSignal.trySend(Unit)
             }
         }
-        return true
+        if (activeTaskJobs.putIfAbsent(taskId, job) == null) {
+            syncWakeLock()
+            job.start()
+        } else {
+            job.cancel()
+        }
+    }
+
+    private fun syncWakeLock() {
+        synchronized(wakeLockGuard) {
+            if (activeTaskJobs.isNotEmpty()) {
+                if (!downloadWakeLock.isHeld) {
+                    downloadWakeLock.acquire(DOWNLOAD_WAKE_LOCK_TIMEOUT_MS)
+                }
+            } else {
+                if (downloadWakeLock.isHeld) {
+                    downloadWakeLock.release()
+                }
+            }
+        }
     }
 
     private fun hasSuitableNetwork(wifiOnly: Boolean): Boolean {
@@ -259,7 +343,8 @@ class DownloadService : Service() {
 
     private suspend fun runDownload(taskSnapshot: DownloadTask, settings: AppSettings) {
         val taskId = taskSnapshot.id
-        currentTaskId = taskId
+        val processor = OnDeviceMediaProcessor(this)
+        taskProcessors[taskId] = processor
         requestedStops.remove(taskId)
         repository.updateTask(taskId) { task ->
             task.copy(
@@ -272,39 +357,75 @@ class DownloadService : Service() {
                 error = null,
             )
         }
-        repository.task(taskId)?.let(::showActiveNotification)
+        refreshActiveNotification()
 
         val taskDirectory = DownloadController.taskDirectory(this, taskId).apply { mkdirs() }
-        if (!downloadWakeLock.isHeld) downloadWakeLock.acquire(DOWNLOAD_WAKE_LOCK_TIMEOUT_MS)
         try {
-            val output = createFinalMediaWithRecovery(taskSnapshot, taskDirectory)
+            val output = createFinalMediaWithRecovery(taskSnapshot, taskDirectory, processor)
             throwIfStopRequested(taskId)
-            val saved = MediaStoreWriter.save(
-                context = this,
-                source = output,
-                audioOnly = taskSnapshot.kind == DownloadKind.AUDIO,
-                folderName = settings.outputFolder,
-            )
-            if (requestedStops.containsKey(taskId)) {
-                contentResolver.delete(saved.uri, null, null)
-                throw MediaProcessingStoppedException()
-            }
-            repository.updateTask(taskId) { task ->
-                task.copy(
-                    status = DownloadStatus.COMPLETED,
-                    progress = 100,
-                    downloadedBytes = task.totalBytes ?: task.downloadedBytes,
-                    outputUri = saved.uri.toString(),
-                    outputMimeType = saved.mimeType,
-                    outputName = saved.displayName,
-                    error = null,
+            val latestTask = repository.task(taskId) ?: taskSnapshot
+            if (latestTask.saveToVault) {
+                val mimeType = DownloadFormatTools.mimeType(
+                    output.extension,
+                    latestTask.kind == DownloadKind.AUDIO,
                 )
+                val vaultItem = vaultManager.importFile(
+                    source = output,
+                    title = latestTask.title,
+                    kind = latestTask.kind,
+                    formatLabel = latestTask.formatLabel,
+                    mimeType = mimeType,
+                )
+                if (requestedStops.containsKey(taskId)) {
+                    vaultManager.deleteItem(vaultItem.id)
+                    throw MediaProcessingStoppedException()
+                }
+                repository.updateTask(taskId) { task ->
+                    task.copy(
+                        status = DownloadStatus.COMPLETED,
+                        progress = 100,
+                        downloadedBytes = task.totalBytes ?: vaultItem.sizeBytes,
+                        totalBytes = task.totalBytes ?: vaultItem.sizeBytes,
+                        outputUri = "$VAULT_URI_PREFIX${vaultItem.id}",
+                        outputMimeType = vaultItem.mimeType,
+                        outputName = vaultItem.title,
+                        error = null,
+                    )
+                }
+            } else {
+                val saved = MediaStoreWriter.save(
+                    context = this,
+                    source = output,
+                    audioOnly = latestTask.kind == DownloadKind.AUDIO,
+                    folderName = settings.outputFolder,
+                )
+                if (requestedStops.containsKey(taskId)) {
+                    contentResolver.delete(saved.uri, null, null)
+                    throw MediaProcessingStoppedException()
+                }
+                repository.updateTask(taskId) { task ->
+                    task.copy(
+                        status = DownloadStatus.COMPLETED,
+                        progress = 100,
+                        downloadedBytes = task.totalBytes ?: task.downloadedBytes,
+                        outputUri = saved.uri.toString(),
+                        outputMimeType = saved.mimeType,
+                        outputName = saved.displayName,
+                        error = null,
+                    )
+                }
             }
             DownloadController.cleanTaskFiles(this, taskId)
             repository.task(taskId)?.let { completed ->
                 AppTelemetry.logEvent(
                     "download_completed",
-                    mapOf("kind" to completed.kind.name.lowercase(), "format_label" to completed.formatLabel),
+                    mapOf(
+                        "kind" to completed.kind.name.lowercase(),
+                        "format_label" to completed.formatLabel,
+                        "audio_format" to completed.audioOutputFormat.name.lowercase(),
+                        "trimmed" to completed.hasTrimRange.toString(),
+                        "vault" to completed.saveToVault.toString(),
+                    ),
                 )
                 notificationManager.notify(
                     DownloadNotifications.resultNotificationId(taskId),
@@ -321,7 +442,8 @@ class DownloadService : Service() {
                     DownloadController.cleanTaskFiles(this, taskId)
                 }
                 else -> {
-                    if (!hasSuitableNetwork(settings.wifiOnly)) {
+                    val latestSettings = runCatching { repository.settings.first() }.getOrDefault(settings)
+                    if (!hasSuitableNetwork(latestSettings.wifiOnly)) {
                         repository.updateTask(taskId) { current ->
                             current.copy(status = DownloadStatus.WAITING_FOR_WIFI, error = null)
                         }
@@ -350,13 +472,17 @@ class DownloadService : Service() {
                 }
             }
         } finally {
-            disconnectActiveConnections()
-            if (downloadWakeLock.isHeld) downloadWakeLock.release()
-            currentTaskId = null
+            disconnectTaskConnections(taskId)
+            taskProcessors.remove(taskId)
+            endAggregateProgress(taskId)
         }
     }
 
-    private suspend fun createFinalMediaWithRecovery(task: DownloadTask, directory: File): File {
+    private suspend fun createFinalMediaWithRecovery(
+        task: DownloadTask,
+        directory: File,
+        processor: OnDeviceMediaProcessor,
+    ): File {
         val cookiesNetscape = PlatformCookieManager.exportNetscapeCookiesForUrl(task.sourceUrl)
         var activeTask = task
         var firstError: Throwable? = null
@@ -389,12 +515,21 @@ class DownloadService : Service() {
                     } else {
                         matched.formatId
                     }
+                    val resolvedFormatLabel = if (
+                        activeTask.kind == DownloadKind.AUDIO &&
+                        activeTask.audioOutputFormat == AudioOutputFormat.MP3 &&
+                        !matched.label.contains("MP3", ignoreCase = true)
+                    ) {
+                        "${matched.label} · MP3"
+                    } else {
+                        matched.label
+                    }
                     activeTask = activeTask.copy(
                         mediaId = media.id ?: activeTask.mediaId,
                         title = media.title.ifBlank { activeTask.title },
                         thumbnailUrl = media.thumbnailUrl ?: activeTask.thumbnailUrl,
                         formatId = resolvedFormatId,
-                        formatLabel = matched.label,
+                        formatLabel = resolvedFormatLabel,
                         formatHasAudio = matched.hasAudio,
                         audioTrackId = resolvedTrackId,
                         audioTrackLabel = resolvedTrackLabel,
@@ -411,7 +546,7 @@ class DownloadService : Service() {
                             audioTrackLabel = activeTask.audioTrackLabel,
                         )
                     }
-                    repository.task(activeTask.id)?.let(::showActiveNotification)
+                    refreshActiveNotification()
                 }
                 val resolved = if (attempt == 0) {
                     api.getCachedResolution(activeTask.sourceUrl, activeTask.formatId, cookiesNetscape)
@@ -428,7 +563,7 @@ class DownloadService : Service() {
                         forceRefresh = true,
                     )
                 }
-                return createFinalMedia(activeTask, resolved, directory)
+                return createFinalMedia(activeTask, resolved, directory, processor)
             } catch (error: Throwable) {
                 if (error is CancellationException || error is MediaProcessingStoppedException || requestedStops.containsKey(task.id)) {
                     throw error
@@ -438,7 +573,7 @@ class DownloadService : Service() {
                     if (!QuickQualityMatcher.isAutoFormatId(activeTask.formatId) && shouldAttemptServerFallback(error)) {
                         cleanDirectoryForFallback(directory)
                         val serverResult = runCatching {
-                            downloadViaServerFallback(activeTask, directory, cookiesNetscape)
+                            downloadViaServerFallback(activeTask, directory, processor, cookiesNetscape)
                         }
                         serverResult.onSuccess { return it }
                         serverResult.onFailure { fallbackError ->
@@ -477,6 +612,7 @@ class DownloadService : Service() {
     private suspend fun downloadViaServerFallback(
         task: DownloadTask,
         directory: File,
+        processor: OnDeviceMediaProcessor,
         cookiesNetscape: String? = null,
     ): File {
         throwIfStopRequested(task.id)
@@ -523,64 +659,152 @@ class DownloadService : Service() {
         )
         val stagedFile = File(directory, "server-fallback.$ext")
         val partialFile = File(directory, "server-fallback.$ext.part")
+        val needsPostProcess = (task.kind == DownloadKind.AUDIO && task.audioOutputFormat == AudioOutputFormat.MP3) ||
+            task.hasTrimRange
         val downloaded = downloadStreamSingle(
             task = task,
             stream = fallbackStream,
             finalFile = stagedFile,
             partial = partialFile,
             progressStart = 45,
-            progressEnd = 98,
+            progressEnd = if (needsPostProcess) 88 else 98,
         )
-        val output = File(directory, DownloadFormatTools.outputFileName(task, ext))
-        moveFile(downloaded, output)
+        throwIfStopRequested(task.id)
+        return finalizeSingleSourceMedia(
+            task = task,
+            source = downloaded,
+            sourceExtension = ext,
+            directory = directory,
+            processor = processor,
+            postProgressStart = 88,
+        )
+    }
+
+    private suspend fun finalizeSingleSourceMedia(
+        task: DownloadTask,
+        source: File,
+        sourceExtension: String,
+        directory: File,
+        processor: OnDeviceMediaProcessor,
+        postProgressStart: Int,
+    ): File {
+        if (task.kind == DownloadKind.AUDIO && task.audioOutputFormat == AudioOutputFormat.MP3) {
+            if (sourceExtension == "mp3" && !task.hasTrimRange && !processor.hasVideoTrack(source)) {
+                val output = File(directory, DownloadFormatTools.outputFileName(task, "mp3"))
+                moveFile(source, output)
+                updateProgress(task.id, 99, speedBytesPerSecond = 0L, etaSeconds = 0L)
+                return output
+            }
+            val output = File(directory, DownloadFormatTools.outputFileName(task, "mp3"))
+            runProcessorProgress(task.id, postProgressStart, 99) { report ->
+                processor.convertToMp3(
+                    source = source,
+                    output = output,
+                    title = task.title,
+                    trimStartMs = task.trimStartMs,
+                    trimEndMs = task.trimEndMs,
+                    onProgress = report,
+                )
+            }
+            updateProgress(task.id, 99, speedBytesPerSecond = 0L, etaSeconds = 0L)
+            return output
+        }
+
+        if (task.hasTrimRange) {
+            val trimStart = requireNotNull(task.trimStartMs)
+            val trimEnd = requireNotNull(task.trimEndMs)
+            val targetExt = if (task.kind == DownloadKind.AUDIO) "m4a" else "mp4"
+            val output = File(directory, DownloadFormatTools.outputFileName(task, targetExt))
+            runProcessorProgress(task.id, postProgressStart, 99) { report ->
+                processor.trimMedia(
+                    source = source,
+                    output = output,
+                    startMs = trimStart,
+                    endMs = trimEnd,
+                    audioOnly = task.kind == DownloadKind.AUDIO,
+                    onProgress = report,
+                )
+            }
+            updateProgress(task.id, 99, speedBytesPerSecond = 0L, etaSeconds = 0L)
+            return output
+        }
+
+        val output = File(directory, DownloadFormatTools.outputFileName(task, sourceExtension))
+        moveFile(source, output)
         updateProgress(task.id, 99, speedBytesPerSecond = 0L, etaSeconds = 0L)
         return output
+    }
+
+    private suspend fun runProcessorProgress(
+        taskId: String,
+        progressStart: Int,
+        progressEnd: Int,
+        block: suspend (onProgress: (Int) -> Unit) -> Unit,
+    ) {
+        updateProgress(taskId, progressStart, speedBytesPerSecond = 0L, etaSeconds = 0L)
+        val done = AtomicBoolean(false)
+        try {
+            block { pct ->
+                if (!done.get() && !requestedStops.containsKey(taskId)) {
+                    val mapped = (progressStart + ((progressEnd - progressStart) * pct / 100))
+                        .coerceIn(progressStart, progressEnd)
+                    serviceScope.launch {
+                        if (!done.get() && !requestedStops.containsKey(taskId)) {
+                            updateProgress(taskId, mapped, speedBytesPerSecond = 0L, etaSeconds = 0L)
+                        }
+                    }
+                }
+            }
+        } finally {
+            done.set(true)
+        }
     }
 
     private suspend fun createFinalMedia(
         task: DownloadTask,
         resolved: ResolvedDownload,
         directory: File,
+        processor: OnDeviceMediaProcessor,
     ): File {
         return when (task.kind) {
             DownloadKind.AUDIO -> {
                 val stream = resolved.stream ?: resolved.audio ?: error("API did not return an audio stream")
+                val needsEncodeOrTrim = task.audioOutputFormat == AudioOutputFormat.MP3 || task.hasTrimRange
+                val downloadEnd = if (needsEncodeOrTrim) 85 else 90
                 val source = downloadStreamWithTikTokFallback(
                     task = task,
                     stream = stream,
                     directory = directory,
                     outputStem = SOURCE_AUDIO_STEM,
                     progressStart = 0,
-                    progressEnd = 90,
+                    progressEnd = downloadEnd,
                     preferAudio = true,
+                    processor = processor,
                 )
                 throwIfStopRequested(task.id)
                 val extension = stream.extension.lowercase().ifBlank { "m4a" }
+                if (task.audioOutputFormat == AudioOutputFormat.MP3 || task.hasTrimRange) {
+                    return finalizeSingleSourceMedia(
+                        task = task,
+                        source = source,
+                        sourceExtension = extension,
+                        directory = directory,
+                        processor = processor,
+                        postProgressStart = downloadEnd,
+                    )
+                }
                 val canDirectMove = (extension == "m4a" || extension == "mp4" || extension == "aac") &&
                     !stream.isHeAac &&
-                    !mediaProcessor.hasVideoTrack(source)
+                    !processor.hasVideoTrack(source)
                 if (canDirectMove) {
                     val output = File(directory, DownloadFormatTools.outputFileName(task, "m4a"))
                     moveFile(source, output)
                     updateProgress(task.id, 99, speedBytesPerSecond = 0L, etaSeconds = 0L)
                     output
                 } else {
-                    updateProgress(task.id, 90, speedBytesPerSecond = 0L, etaSeconds = 0L)
                     val output = File(directory, DownloadFormatTools.outputFileName(task, "m4a"))
-                    val convertDone = AtomicBoolean(false)
-                    try {
-                        mediaProcessor.convertToM4a(source, output) { pct ->
-                            if (!convertDone.get() && !requestedStops.containsKey(task.id)) {
-                                val mapped = (90 + (pct * 9 / 100)).coerceIn(90, 99)
-                                serviceScope.launch {
-                                    if (!convertDone.get() && !requestedStops.containsKey(task.id)) {
-                                        updateProgress(task.id, mapped, speedBytesPerSecond = 0L, etaSeconds = 0L)
-                                    }
-                                }
-                            }
-                        }
-                    } finally {
-                        convertDone.set(true)
+                    runProcessorProgress(task.id, 90, 99) { report ->
+                        processor.convertToM4a(source, output, report)
                     }
                     updateProgress(task.id, 99, speedBytesPerSecond = 0L, etaSeconds = 0L)
                     output
@@ -601,17 +825,18 @@ class DownloadService : Service() {
                         null
                     }
                     val useAggregateBytes = expectedTotal != null && expectedTotal > 0L
-                    if (useAggregateBytes) beginAggregateProgress(task.id, expectedTotal)
+                    val downloadCeiling = if (task.hasTrimRange) 80 else 90
+                    if (useAggregateBytes) beginAggregateProgress(task.id, expectedTotal, downloadCeiling)
 
                     val video: File
                     val audio: File
                     try {
-                        val videoEnd = if (useAggregateBytes) 90 else 75
-                        video = downloadStream(task, videoStream, directory, SOURCE_VIDEO_STEM, 0, videoEnd)
+                        val videoEnd = if (useAggregateBytes) downloadCeiling else (downloadCeiling - 15)
+                        video = downloadStream(task, videoStream, directory, SOURCE_VIDEO_STEM, 0, videoEnd, processor)
                         throwIfStopRequested(task.id)
-                        if (useAggregateBytes) aggregateProgressOffsetBytes = video.length()
+                        if (useAggregateBytes) updateAggregateOffset(task.id, video.length())
                         val audioStart = if (useAggregateBytes) 0 else videoEnd
-                        audio = downloadStream(task, audioStream, directory, COMPANION_AUDIO_STEM, audioStart, 90)
+                        audio = downloadStream(task, audioStream, directory, COMPANION_AUDIO_STEM, audioStart, downloadCeiling, processor)
                         throwIfStopRequested(task.id)
                     } finally {
                         if (useAggregateBytes) endAggregateProgress(task.id)
@@ -620,60 +845,73 @@ class DownloadService : Service() {
                     val transferredBytes = video.length() + audio.length()
                     updateProgress(
                         task.id,
-                        90,
+                        downloadCeiling,
                         transferredBytes,
                         transferredBytes,
                         0L,
                         0L,
                     )
                     throwIfStopRequested(task.id)
-                    val output = File(directory, DownloadFormatTools.outputFileName(task, "mp4"))
-                    val muxDone = AtomicBoolean(false)
-                    try {
-                        mediaProcessor.muxMp4(
+                    val muxedFile = if (task.hasTrimRange) {
+                        File(directory, "muxed-pre-trim.mp4")
+                    } else {
+                        File(directory, DownloadFormatTools.outputFileName(task, "mp4"))
+                    }
+                    val muxEnd = if (task.hasTrimRange) 90 else 99
+                    runProcessorProgress(task.id, downloadCeiling, muxEnd) { report ->
+                        processor.muxMp4(
                             video = video,
                             audio = audio,
-                            output = output,
+                            output = muxedFile,
                             audioCodecHint = audioStream.audioCodec,
-                            onProgress = { pct ->
-                                if (!muxDone.get() && !requestedStops.containsKey(task.id)) {
-                                    val mapped = (90 + (pct * 9 / 100)).coerceIn(90, 99)
-                                    serviceScope.launch {
-                                        if (!muxDone.get() && !requestedStops.containsKey(task.id)) {
-                                            updateProgress(
-                                                task.id,
-                                                mapped,
-                                                speedBytesPerSecond = 0L,
-                                                etaSeconds = 0L,
-                                            )
-                                        }
-                                    }
-                                }
-                            },
+                            onProgress = report,
                             shouldStop = { requestedStops.containsKey(task.id) },
                         )
-                    } finally {
-                        muxDone.set(true)
                     }
-                    updateProgress(task.id, 99, speedBytesPerSecond = 0L, etaSeconds = 0L)
-                    output
+                    if (task.hasTrimRange) {
+                        throwIfStopRequested(task.id)
+                        val trimmed = File(directory, DownloadFormatTools.outputFileName(task, "mp4"))
+                        runProcessorProgress(task.id, 90, 99) { report ->
+                            processor.trimMedia(
+                                source = muxedFile,
+                                output = trimmed,
+                                startMs = requireNotNull(task.trimStartMs),
+                                endMs = requireNotNull(task.trimEndMs),
+                                audioOnly = false,
+                                onProgress = report,
+                            )
+                        }
+                        muxedFile.delete()
+                        updateProgress(task.id, 99, speedBytesPerSecond = 0L, etaSeconds = 0L)
+                        trimmed
+                    } else {
+                        updateProgress(task.id, 99, speedBytesPerSecond = 0L, etaSeconds = 0L)
+                        muxedFile
+                    }
                 } else {
                     val stream = resolved.stream ?: error("API did not return a direct video stream")
+                    val downloadEnd = if (task.hasTrimRange) 85 else 98
                     val source = downloadStreamWithTikTokFallback(
                         task = task,
                         stream = stream,
                         directory = directory,
                         outputStem = SOURCE_VIDEO_STEM,
                         progressStart = 0,
-                        progressEnd = 98,
+                        progressEnd = downloadEnd,
                         preferAudio = false,
+                        processor = processor,
                     )
+                    throwIfStopRequested(task.id)
                     val extension = stream.extension.lowercase()
                         .ifBlank { resolved.extension.lowercase().ifBlank { "mp4" } }
-                    val output = File(directory, DownloadFormatTools.outputFileName(task, extension))
-                    moveFile(source, output)
-                    updateProgress(task.id, 99)
-                    output
+                    finalizeSingleSourceMedia(
+                        task = task,
+                        source = source,
+                        sourceExtension = extension,
+                        directory = directory,
+                        processor = processor,
+                        postProgressStart = downloadEnd,
+                    )
                 }
             }
         }
@@ -687,10 +925,11 @@ class DownloadService : Service() {
         progressStart: Int,
         progressEnd: Int,
         preferAudio: Boolean,
+        processor: OnDeviceMediaProcessor,
         allowFallback: Boolean = true,
     ): File {
         return try {
-            downloadStream(task, stream, directory, outputStem, progressStart, progressEnd)
+            downloadStream(task, stream, directory, outputStem, progressStart, progressEnd, processor)
         } catch (error: Throwable) {
             if (error is CancellationException ||
                 error is MediaProcessingStoppedException ||
@@ -711,7 +950,7 @@ class DownloadService : Service() {
                 preferredHeight = preferredHeight,
                 preferAudio = preferAudio,
             ) ?: throw error
-            downloadStream(task, fallbackStream, directory, outputStem, progressStart, progressEnd)
+            downloadStream(task, fallbackStream, directory, outputStem, progressStart, progressEnd, processor)
         }
     }
 
@@ -733,32 +972,14 @@ class DownloadService : Service() {
         outputStem: String,
         progressStart: Int,
         progressEnd: Int,
+        processor: OnDeviceMediaProcessor,
     ): File {
         if (stream.isAdaptiveManifest) {
             val adaptiveFile = File(directory, "$outputStem.mp4")
             if (adaptiveFile.isFile && adaptiveFile.length() > 0L) return adaptiveFile
             if (adaptiveFile.exists()) adaptiveFile.delete()
-            updateProgress(task.id, progressStart)
-            val adaptiveDone = AtomicBoolean(false)
-            try {
-                mediaProcessor.materializeAdaptiveStream(stream, adaptiveFile) { pct ->
-                    if (!adaptiveDone.get() && !requestedStops.containsKey(task.id)) {
-                        val mapped = (progressStart + ((progressEnd - progressStart) * pct / 100))
-                            .coerceIn(progressStart, progressEnd)
-                        serviceScope.launch {
-                            if (!adaptiveDone.get() && !requestedStops.containsKey(task.id)) {
-                                updateProgress(
-                                    task.id,
-                                    mapped,
-                                    speedBytesPerSecond = 0L,
-                                    etaSeconds = 0L,
-                                )
-                            }
-                        }
-                    }
-                }
-            } finally {
-                adaptiveDone.set(true)
+            runProcessorProgress(task.id, progressStart, progressEnd) { report ->
+                processor.materializeAdaptiveStream(stream, adaptiveFile, report)
             }
             throwIfStopRequested(task.id)
             require(adaptiveFile.isFile && adaptiveFile.length() > 0L) {
@@ -782,7 +1003,7 @@ class DownloadService : Service() {
         }
         if (finalFile.exists()) finalFile.delete()
 
-        val rangeSupport = probeRangeSupport(stream)
+        val rangeSupport = probeRangeSupport(task.id, stream)
         if (rangeSupport != null && rangeSupport.totalBytes >= MIN_PARALLEL_DOWNLOAD_BYTES) {
             val segments = parallelSegmentCount(rangeSupport.totalBytes)
             if (segments > 1) {
@@ -846,6 +1067,7 @@ class DownloadService : Service() {
     ): File {
         var existing = partial.length().coerceAtLeast(0L)
         var connection = openStreamConnection(
+            taskId = task.id,
             stream = stream,
             rangeStart = existing.takeIf { it > 0L },
         )
@@ -854,11 +1076,11 @@ class DownloadService : Service() {
         try {
             code = connection.responseCode
             if (existing > 0L && code == HttpURLConnection.HTTP_OK) {
-                unregisterConnection(connection)
+                unregisterConnection(task.id, connection)
                 connection.disconnect()
                 partial.delete()
                 existing = 0L
-                connection = openStreamConnection(stream = stream)
+                connection = openStreamConnection(taskId = task.id, stream = stream)
                 code = connection.responseCode
             }
 
@@ -892,10 +1114,13 @@ class DownloadService : Service() {
                     val buffer = ByteArray(NETWORK_BUFFER_BYTES)
                     while (true) {
                         throwIfStopRequested(task.id)
-                        val count = input.read(buffer)
+                        val maxChunk = speedLimiter.recommendedChunkSize(NETWORK_BUFFER_BYTES)
+                        val count = input.read(buffer, 0, maxChunk)
                         if (count < 0) break
                         output.write(buffer, 0, count)
                         downloaded += count
+                        speedLimiter.acquire(count) { requestedStops.containsKey(task.id) }
+                        throwIfStopRequested(task.id)
                         val now = System.currentTimeMillis()
                         if (now - lastUiAt >= PROGRESS_UPDATE_INTERVAL_MS) {
                             val elapsed = (now - lastAt).coerceAtLeast(1L)
@@ -923,7 +1148,7 @@ class DownloadService : Service() {
                 error("Media download ended before all bytes were received")
             }
         } finally {
-            unregisterConnection(connection)
+            unregisterConnection(task.id, connection)
             connection.disconnect()
         }
 
@@ -1059,6 +1284,7 @@ class DownloadService : Service() {
 
         val requestStart = segment.start + existing
         val connection = openStreamConnection(
+            taskId = task.id,
             stream = stream,
             rangeStart = requestStart,
             rangeEnd = segment.end,
@@ -1083,12 +1309,15 @@ class DownloadService : Service() {
                     val buffer = ByteArray(NETWORK_BUFFER_BYTES)
                     while (remaining > 0L) {
                         throwIfStopRequested(task.id)
-                        val maxRead = minOf(buffer.size.toLong(), remaining).toInt()
+                        val maxChunk = speedLimiter.recommendedChunkSize(NETWORK_BUFFER_BYTES)
+                        val maxRead = minOf(maxChunk.toLong(), remaining).toInt()
                         val count = input.read(buffer, 0, maxRead)
                         if (count < 0) break
                         output.write(buffer, 0, count)
                         remaining -= count
                         downloadedBytes.addAndGet(count.toLong())
+                        speedLimiter.acquire(count) { requestedStops.containsKey(task.id) }
+                        throwIfStopRequested(task.id)
                     }
                     output.flush()
                 }
@@ -1097,13 +1326,13 @@ class DownloadService : Service() {
                 error("Media segment ended before all bytes were received")
             }
         } finally {
-            unregisterConnection(connection)
+            unregisterConnection(task.id, connection)
             connection.disconnect()
         }
     }
 
-    private fun probeRangeSupport(stream: MediaStream): RangeSupport? {
-        val connection = openStreamConnection(stream, rangeStart = 0L, rangeEnd = 0L)
+    private fun probeRangeSupport(taskId: String, stream: MediaStream): RangeSupport? {
+        val connection = openStreamConnection(taskId = taskId, stream = stream, rangeStart = 0L, rangeEnd = 0L)
         return try {
             if (connection.responseCode != HttpURLConnection.HTTP_PARTIAL) return null
             val contentType = connection.contentType?.lowercase().orEmpty()
@@ -1125,12 +1354,13 @@ class DownloadService : Service() {
         } catch (_: Throwable) {
             null
         } finally {
-            unregisterConnection(connection)
+            unregisterConnection(taskId, connection)
             connection.disconnect()
         }
     }
 
     private fun openStreamConnection(
+        taskId: String,
         stream: MediaStream,
         rangeStart: Long? = null,
         rangeEnd: Long? = null,
@@ -1198,7 +1428,7 @@ class DownloadService : Service() {
                 }
             }
 
-            registerConnection(connection)
+            registerConnection(taskId, connection)
             val redirectTarget = try {
                 val code = connection.responseCode
                 collectCookies(connection, cookies)
@@ -1217,7 +1447,7 @@ class DownloadService : Service() {
                     null
                 }
             } catch (error: Throwable) {
-                unregisterConnection(connection)
+                unregisterConnection(taskId, connection)
                 connection.disconnect()
                 throw error
             }
@@ -1225,7 +1455,7 @@ class DownloadService : Service() {
             if (redirectTarget == null) {
                 return connection
             }
-            unregisterConnection(connection)
+            unregisterConnection(taskId, connection)
             connection.disconnect()
             currentUrl = redirectTarget
         }
@@ -1279,6 +1509,10 @@ class DownloadService : Service() {
     }
 
     private fun parallelSegmentCount(totalBytes: Long): Int {
+        // When a modest speed limit (<= 1 MB/s) is configured, a single stream saturates
+        // the cap cleanly without parallel segment overhead.
+        val limit = speedLimiter.currentLimitBytesPerSecond()
+        if (limit in 1L..(1024L * 1024L)) return 1
         val bySize = ((totalBytes + MIN_SEGMENT_BYTES - 1L) / MIN_SEGMENT_BYTES)
             .coerceAtLeast(1L)
             .coerceAtMost(MAX_PARALLEL_SEGMENTS.toLong())
@@ -1295,33 +1529,40 @@ class DownloadService : Service() {
             ?.forEach(File::delete)
     }
 
-    private fun registerConnection(connection: HttpURLConnection) {
-        activeConnections.add(connection)
+    private fun registerConnection(taskId: String, connection: HttpURLConnection) {
+        taskConnections.computeIfAbsent(taskId) { ConcurrentHashMap.newKeySet() }.add(connection)
     }
 
-    private fun unregisterConnection(connection: HttpURLConnection) {
-        activeConnections.remove(connection)
+    private fun unregisterConnection(taskId: String, connection: HttpURLConnection) {
+        taskConnections[taskId]?.remove(connection)
     }
 
-    private fun disconnectActiveConnections() {
-        activeConnections.toList().forEach { connection ->
+    private fun disconnectTaskConnections(taskId: String) {
+        val removed = taskConnections.remove(taskId) ?: return
+        removed.toList().forEach { connection ->
             runCatching { connection.disconnect() }
         }
-        activeConnections.clear()
+        removed.clear()
     }
 
-    private fun beginAggregateProgress(taskId: String, totalBytes: Long?) {
-        aggregateProgressTaskId = taskId
-        aggregateProgressOffsetBytes = 0L
-        aggregateProgressTotalBytes = totalBytes
+    private fun disconnectAllConnections() {
+        taskConnections.keys.toList().forEach(::disconnectTaskConnections)
+    }
+
+    private fun beginAggregateProgress(taskId: String, totalBytes: Long?, ceilingPercent: Int = 90) {
+        aggregateProgressStates[taskId] = AggregateProgressState(
+            offsetBytes = 0L,
+            totalBytes = totalBytes,
+            ceilingPercent = ceilingPercent,
+        )
+    }
+
+    private fun updateAggregateOffset(taskId: String, offsetBytes: Long) {
+        aggregateProgressStates[taskId]?.offsetBytes = offsetBytes
     }
 
     private fun endAggregateProgress(taskId: String) {
-        if (aggregateProgressTaskId == taskId) {
-            aggregateProgressTaskId = null
-            aggregateProgressOffsetBytes = 0L
-            aggregateProgressTotalBytes = null
-        }
+        aggregateProgressStates.remove(taskId)
     }
 
     private suspend fun updateProgress(
@@ -1332,21 +1573,23 @@ class DownloadService : Service() {
         speedBytesPerSecond: Long? = null,
         etaSeconds: Long? = null,
     ) {
-        val aggregating = aggregateProgressTaskId == taskId && downloadedBytes != null
+        val aggregate = aggregateProgressStates[taskId]
+        val aggregating = aggregate != null && downloadedBytes != null
         val effectiveDownloaded = if (aggregating) {
-            aggregateProgressOffsetBytes + requireNotNull(downloadedBytes)
+            aggregate!!.offsetBytes + requireNotNull(downloadedBytes)
         } else {
             downloadedBytes
         }
         val effectiveTotal = if (aggregating) {
-            aggregateProgressTotalBytes ?: totalBytes?.let { aggregateProgressOffsetBytes + it }
+            aggregate!!.totalBytes ?: totalBytes?.let { aggregate.offsetBytes + it }
         } else {
             totalBytes
         }
         val effectivePercent = if (
             aggregating && effectiveDownloaded != null && effectiveTotal != null && effectiveTotal > 0L
         ) {
-            ((effectiveDownloaded * 90.0) / effectiveTotal).roundToInt().coerceIn(0, 90)
+            val ceiling = aggregate!!.ceilingPercent
+            ((effectiveDownloaded * ceiling.toDouble()) / effectiveTotal).roundToInt().coerceIn(0, ceiling)
         } else {
             percent
         }
@@ -1372,9 +1615,7 @@ class DownloadService : Service() {
                 task
             }
         }
-        repository.task(taskId)
-            ?.takeIf { it.status == DownloadStatus.DOWNLOADING }
-            ?.let(::showActiveNotification)
+        refreshActiveNotification()
     }
 
     private fun throwIfStopRequested(taskId: String) {
@@ -1396,22 +1637,35 @@ class DownloadService : Service() {
     }
 
     private fun promoteToForeground() {
-        if (foregroundStarted) return
-        startForeground(
-            DownloadNotifications.FOREGROUND_NOTIFICATION_ID,
-            DownloadNotifications.preparing(this),
-            ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC,
-        )
-        foregroundStarted = true
+        synchronized(foregroundGuard) {
+            if (foregroundStarted) return
+            startForeground(
+                DownloadNotifications.FOREGROUND_NOTIFICATION_ID,
+                DownloadNotifications.preparing(this),
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC,
+            )
+            foregroundStarted = true
+        }
     }
 
-    private fun showActiveNotification(task: DownloadTask) {
-        startForeground(
-            DownloadNotifications.FOREGROUND_NOTIFICATION_ID,
-            DownloadNotifications.active(this, task),
-            ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC,
-        )
-        foregroundStarted = true
+    private suspend fun refreshActiveNotification() {
+        val active = repository.tasks.first().filter {
+            it.status == DownloadStatus.DOWNLOADING || it.status == DownloadStatus.WAITING_FOR_WIFI
+        }
+        synchronized(foregroundGuard) {
+            if (active.isEmpty() && activeTaskJobs.isEmpty()) return
+            val notification = when {
+                active.size > 1 -> DownloadNotifications.activeMultiple(this, active)
+                active.size == 1 -> DownloadNotifications.active(this, active.first())
+                else -> DownloadNotifications.preparing(this)
+            }
+            startForeground(
+                DownloadNotifications.FOREGROUND_NOTIFICATION_ID,
+                notification,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC,
+            )
+            foregroundStarted = true
+        }
     }
 
     private suspend fun stopIfQueueIsIdle() {
@@ -1420,12 +1674,20 @@ class DownloadService : Service() {
                 task.status == DownloadStatus.WAITING_FOR_WIFI ||
                 task.status == DownloadStatus.DOWNLOADING
         }
-        if (!hasRunnableTask && currentTaskId == null) {
-            stopForeground(STOP_FOREGROUND_REMOVE)
-            foregroundStarted = false
-            stopSelf()
+        synchronized(foregroundGuard) {
+            if (!hasRunnableTask && activeTaskJobs.isEmpty()) {
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                foregroundStarted = false
+                stopSelf()
+            }
         }
     }
+
+    private data class AggregateProgressState(
+        @Volatile var offsetBytes: Long = 0L,
+        val totalBytes: Long?,
+        val ceilingPercent: Int = 90,
+    )
 
     private data class RangeSupport(val totalBytes: Long, val resolvedUrl: String)
 
@@ -1449,6 +1711,7 @@ class DownloadService : Service() {
         const val ACTION_RETRY = "com.anas_mugally.videodownloader.action.RETRY"
         const val ACTION_CANCEL = "com.anas_mugally.videodownloader.action.CANCEL"
         const val EXTRA_TASK_ID = "task_id"
+        const val VAULT_URI_PREFIX = "vault://"
 
         private const val SOURCE_AUDIO_STEM = "source-audio"
         private const val SOURCE_VIDEO_STEM = "source-video"

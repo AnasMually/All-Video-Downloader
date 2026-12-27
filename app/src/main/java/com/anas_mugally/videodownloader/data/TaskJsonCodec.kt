@@ -1,5 +1,6 @@
 package com.anas_mugally.videodownloader.data
 
+import com.anas_mugally.videodownloader.domain.AudioOutputFormat
 import com.anas_mugally.videodownloader.domain.DownloadKind
 import com.anas_mugally.videodownloader.domain.DownloadStatus
 import com.anas_mugally.videodownloader.domain.DownloadTask
@@ -24,6 +25,10 @@ object TaskJsonCodec {
                 putNullable("audioTrackLabel", task.audioTrackLabel)
                 put("kind", task.kind.name)
                 put("fileNameMode", task.fileNameMode.name)
+                put("audioOutputFormat", task.audioOutputFormat.name)
+                putNullable("trimStartMs", task.trimStartMs)
+                putNullable("trimEndMs", task.trimEndMs)
+                put("saveToVault", task.saveToVault)
                 put("status", task.status.name)
                 put("progress", task.progress)
                 putNullable("downloadedBytes", task.downloadedBytes)
@@ -63,6 +68,10 @@ object TaskJsonCodec {
                         audioTrackLabel = item.nullableString("audioTrackLabel"),
                         kind = item.enumValue("kind", DownloadKind.VIDEO),
                         fileNameMode = item.enumValue("fileNameMode", FileNameMode.TITLE_AND_ID),
+                        audioOutputFormat = item.enumValue("audioOutputFormat", AudioOutputFormat.M4A),
+                        trimStartMs = item.nullableLong("trimStartMs"),
+                        trimEndMs = item.nullableLong("trimEndMs"),
+                        saveToVault = item.optBoolean("saveToVault", false),
                         status = item.enumValue("status", DownloadStatus.FAILED),
                         progress = item.optInt("progress", 0).coerceIn(0, 100),
                         downloadedBytes = item.nullableLong("downloadedBytes"),

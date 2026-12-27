@@ -3,7 +3,6 @@ package com.anas_mugally.videodownloader
 import android.graphics.Color
 import android.content.Intent
 import android.os.Bundle
-import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -12,6 +11,7 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.anas_mugally.videodownloader.ui.AllVideoDownloaderApp
@@ -20,9 +20,10 @@ import com.anas_mugally.videodownloader.ui.MainViewModel
 import com.anas_mugally.videodownloader.ui.theme.DownloaderTheme
 import com.anas_mugally.videodownloader.domain.ThemeMode
 
-class MainActivity : ComponentActivity() {
+class MainActivity : FragmentActivity() {
     private var launchData by mutableStateOf(AppLaunchData())
     private var foregroundFocusSequence by mutableStateOf(0L)
+    private var lockVaultSignal by mutableStateOf(0L)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -51,9 +52,17 @@ class MainActivity : ComponentActivity() {
                 AllVideoDownloaderApp(
                     launchData = launchData,
                     foregroundFocusSequence = foregroundFocusSequence,
+                    lockVaultSignal = lockVaultSignal,
                     viewModel = mainViewModel,
                 )
             }
+        }
+    }
+
+    override fun onStop() {
+        super.onStop()
+        if (!isChangingConfigurations) {
+            lockVaultSignal += 1L
         }
     }
 
@@ -91,6 +100,7 @@ class MainActivity : ComponentActivity() {
         const val EXTRA_DEEP_LINK_URL = "deep_link_url"
         const val SCREEN_DOWNLOADS = "downloads"
         const val SCREEN_BROWSER = "browser"
+        const val SCREEN_VAULT = "vault"
         const val SCREEN_SETTINGS = "settings"
     }
 }

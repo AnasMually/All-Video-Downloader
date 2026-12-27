@@ -78,6 +78,73 @@ class OnDeviceMediaProcessor(context: Context) {
         )
     }
 
+    /** Trims a local video or audio file to [startMs]..[endMs] on-device via Media3 Transformer. */
+    suspend fun trimMedia(
+        source: File,
+        output: File,
+        startMs: Long,
+        endMs: Long,
+        audioOnly: Boolean,
+        onProgress: ((Int) -> Unit)? = null,
+    ) {
+        require(source.isFile && source.length() > 0L) { "Source media for trimming is empty" }
+        require(endMs > startMs && startMs >= 0L) { "Invalid trim range: $startMs..$endMs" }
+        output.parentFile?.mkdirs()
+        if (output.exists()) output.delete()
+
+        val clippedItem = MediaItem.Builder()
+            .setUri(Uri.fromFile(source))
+            .setClippingConfiguration(
+                MediaItem.ClippingConfiguration.Builder()
+                    .setStartPositionMs(startMs)
+                    .setEndPositionMs(endMs)
+                    .build(),
+            )
+            .build()
+
+        val editedBuilder = EditedMediaItem.Builder(clippedItem)
+        val transformerBuilder = Transformer.Builder(appContext)
+            .setMuxerFactory(InAppMuxer.Factory.Builder().build())
+        if (audioOnly) {
+            editedBuilder.setRemoveVideo(true)
+            transformerBuilder.setAudioMimeType(MimeTypes.AUDIO_AAC)
+        }
+
+        exportWithTransformer(
+            transformer = transformerBuilder,
+            item = editedBuilder.build(),
+            output = output,
+            emptyOutputMessage = "Media3 trim produced an empty file",
+            onProgress = onProgress,
+        )
+    }
+
+    /** Converts any audio/video file (with optional trim range) into a real MP3 file on-device. */
+    suspend fun convertToMp3(
+        source: File,
+        output: File,
+        title: String? = null,
+        trimStartMs: Long? = null,
+        trimEndMs: Long? = null,
+        onProgress: ((Int) -> Unit)? = null,
+    ) {
+        val cancelled = AtomicBoolean(false)
+        activeCancellation = { cancelled.set(true) }
+        try {
+            OnDeviceMp3Converter.convertToMp3(
+                source = source,
+                output = output,
+                title = title,
+                trimStartMs = trimStartMs,
+                trimEndMs = trimEndMs,
+                shouldStop = { cancelled.get() },
+                onProgress = onProgress,
+            )
+        } finally {
+            activeCancellation = null
+        }
+    }
+
     /** Downloads and materializes adaptive HLS/DASH media on the phone. */
     suspend fun materializeAdaptiveStream(
         stream: MediaStream,

@@ -64,9 +64,14 @@ object DownloadNotifications {
                 DownloadProgressText.secondary(context, task),
             ).joinToString(" • ")
         }
+        val displayTitle = if (task.saveToVault) {
+            context.getString(R.string.private_vault)
+        } else {
+            task.title
+        }
         return NotificationCompat.Builder(context, DOWNLOAD_CHANNEL)
-            .setSmallIcon(R.drawable.ic_download)
-            .setContentTitle(task.title)
+            .setSmallIcon(if (task.saveToVault) R.drawable.ic_lock else R.drawable.ic_download)
+            .setContentTitle(displayTitle)
             .setContentText(text)
             .setProgress(100, task.progress.coerceIn(0, 100), waiting || task.progress <= 0)
             .setOngoing(true)
@@ -87,7 +92,48 @@ object DownloadNotifications {
             .build()
     }
 
+    fun activeMultiple(context: Context, tasks: List<DownloadTask>): Notification {
+        if (tasks.size <= 1) {
+            return tasks.firstOrNull()?.let { active(context, it) } ?: preparing(context)
+        }
+        val avgProgress = tasks.map { it.progress.coerceIn(0, 100) }.average().toInt().coerceIn(0, 100)
+        val titles = tasks.take(3).joinToString(" · ") { task ->
+            if (task.saveToVault) context.getString(R.string.private_vault) else task.title.take(24)
+        }
+        return NotificationCompat.Builder(context, DOWNLOAD_CHANNEL)
+            .setSmallIcon(R.drawable.ic_download)
+            .setContentTitle(context.getString(R.string.active_downloads_summary, tasks.size, avgProgress))
+            .setContentText(titles)
+            .setProgress(100, avgProgress, avgProgress <= 0)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setCategory(NotificationCompat.CATEGORY_PROGRESS)
+            .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
+            .setContentIntent(openAppIntent(context, null, false))
+            .build()
+    }
+
     fun completed(context: Context, task: DownloadTask): Notification {
+        if (task.saveToVault) {
+            val intent = Intent(context, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                putExtra(MainActivity.EXTRA_SCREEN, MainActivity.SCREEN_VAULT)
+            }
+            val pi = PendingIntent.getActivity(
+                context,
+                task.id.hashCode() + 59,
+                intent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+            return NotificationCompat.Builder(context, RESULT_CHANNEL)
+                .setSmallIcon(R.drawable.ic_lock)
+                .setContentTitle(context.getString(R.string.vault_download_completed))
+                .setContentText(context.getString(R.string.vault_download_completed_body))
+                .setAutoCancel(true)
+                .setGroup(GROUP_KEY)
+                .setContentIntent(pi)
+                .build()
+        }
         return NotificationCompat.Builder(context, RESULT_CHANNEL)
             .setSmallIcon(R.drawable.ic_download_done)
             .setContentTitle(context.getString(R.string.download_completed))

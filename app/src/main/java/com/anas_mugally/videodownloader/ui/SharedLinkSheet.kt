@@ -56,6 +56,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.anas_mugally.videodownloader.MainActivity
 import com.anas_mugally.videodownloader.R
+import com.anas_mugally.videodownloader.domain.AudioOutputFormat
 import com.anas_mugally.videodownloader.domain.DownloadKind
 import com.anas_mugally.videodownloader.domain.MediaFormat
 import kotlinx.coroutines.flow.collectLatest
@@ -199,6 +200,20 @@ fun SharedLinkSheet(
                         onDownloadSelected = requestDownload,
                         showDownloadButton = false,
                     )
+                    TrimAndOptionsCard(
+                        selectedKind = state.selectedKind,
+                        audioOutputFormat = state.selectedAudioOutputFormat,
+                        onAudioOutputFormatSelected = viewModel::setAudioOutputFormat,
+                        durationSeconds = null,
+                        trimEnabled = false,
+                        trimStartSeconds = 0L,
+                        trimEndSeconds = 0L,
+                        onTrimEnabledChanged = {},
+                        onTrimRangeChanged = { _, _ -> },
+                        saveToVault = state.saveToVault,
+                        onSaveToVaultChanged = viewModel::setSaveToVault,
+                        showTrim = false,
+                    )
                 }
 
                 state.playlist?.let { playlist ->
@@ -215,6 +230,20 @@ fun SharedLinkSheet(
                         onDownloadSelected = requestDownload,
                         showDownloadButton = false,
                     )
+                    TrimAndOptionsCard(
+                        selectedKind = state.selectedKind,
+                        audioOutputFormat = state.selectedAudioOutputFormat,
+                        onAudioOutputFormatSelected = viewModel::setAudioOutputFormat,
+                        durationSeconds = null,
+                        trimEnabled = false,
+                        trimStartSeconds = 0L,
+                        trimEndSeconds = 0L,
+                        onTrimEnabledChanged = {},
+                        onTrimRangeChanged = { _, _ -> },
+                        saveToVault = state.saveToVault,
+                        onSaveToVaultChanged = viewModel::setSaveToVault,
+                        showTrim = false,
+                    )
                 }
 
                 if (state.analyzing && media == null) {
@@ -223,6 +252,20 @@ fun SharedLinkSheet(
                         selectedPresetId = state.selectedQuickPresetId,
                         onKindSelected = viewModel::selectKind,
                         onPresetSelected = viewModel::selectQuickPreset,
+                    )
+                    TrimAndOptionsCard(
+                        selectedKind = state.selectedKind,
+                        audioOutputFormat = state.selectedAudioOutputFormat,
+                        onAudioOutputFormatSelected = viewModel::setAudioOutputFormat,
+                        durationSeconds = null,
+                        trimEnabled = false,
+                        trimStartSeconds = 0L,
+                        trimEndSeconds = 0L,
+                        onTrimEnabledChanged = {},
+                        onTrimRangeChanged = { _, _ -> },
+                        saveToVault = state.saveToVault,
+                        onSaveToVaultChanged = viewModel::setSaveToVault,
+                        showTrim = false,
                     )
                 }
 
@@ -326,7 +369,15 @@ fun SharedLinkSheet(
                             enabled = audioFormats.isNotEmpty(),
                             shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
                             icon = { Icon(painterResource(R.drawable.ic_headphones), contentDescription = null) },
-                        ) { Text(stringResource(R.string.audio_m4a)) }
+                        ) {
+                            Text(
+                                if (state.selectedAudioOutputFormat == AudioOutputFormat.MP3) {
+                                    stringResource(R.string.audio_mp3)
+                                } else {
+                                    stringResource(R.string.audio_m4a)
+                                },
+                            )
+                        }
                     }
 
                     Text(
@@ -366,13 +417,20 @@ fun SharedLinkSheet(
                         )
                     }
 
-                    if (state.selectedKind == DownloadKind.AUDIO) {
-                        Text(
-                            text = stringResource(R.string.m4a_media3_note),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
+                    TrimAndOptionsCard(
+                        selectedKind = state.selectedKind,
+                        audioOutputFormat = state.selectedAudioOutputFormat,
+                        onAudioOutputFormatSelected = viewModel::setAudioOutputFormat,
+                        durationSeconds = currentMedia.durationSeconds,
+                        trimEnabled = state.trimEnabled,
+                        trimStartSeconds = state.trimStartSeconds,
+                        trimEndSeconds = state.trimEndSeconds,
+                        onTrimEnabledChanged = viewModel::setTrimEnabled,
+                        onTrimRangeChanged = viewModel::setTrimRange,
+                        saveToVault = state.saveToVault,
+                        onSaveToVaultChanged = viewModel::setSaveToVault,
+                        showTrim = true,
+                    )
                 }
             }
 

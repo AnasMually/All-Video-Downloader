@@ -60,6 +60,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -221,6 +222,8 @@ fun BrowserScreen(
     onLoginCompleted: (String) -> Unit,
     onSignedInChanged: () -> Unit,
     modifier: Modifier = Modifier,
+    isVisible: Boolean = true,
+    navigationSequence: Long = 0L,
 ) {
     val focusManager = LocalFocusManager.current
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
@@ -237,6 +240,7 @@ fun BrowserScreen(
     var showSniffedDialog by remember { mutableStateOf(false) }
     var fullscreenView by remember { mutableStateOf<View?>(null) }
     var fullscreenCallback by remember { mutableStateOf<WebChromeClient.CustomViewCallback?>(null) }
+    var lastAppliedNavigationSequence by remember { mutableLongStateOf(navigationSequence) }
 
     val knownPlatformVideo = remember(currentUrl) { isSupportedVideoPage(currentUrl) }
     val showDownloadFab = remember(knownPlatformVideo, videoElementDetected, sniffedMediaUrls) {
@@ -263,15 +267,36 @@ fun BrowserScreen(
         webViewRef?.loadUrl(targetUrl)
     }
 
-    LaunchedEffect(initialUrl) {
+    LaunchedEffect(navigationSequence, initialUrl) {
+        if (navigationSequence <= 0L || navigationSequence == lastAppliedNavigationSequence) {
+            return@LaunchedEffect
+        }
         val target = initialUrl?.takeIf(String::isNotBlank) ?: return@LaunchedEffect
+        lastAppliedNavigationSequence = navigationSequence
         val wv = webViewRef
         if (wv != null && wv.url != target) {
             navigateTo(target)
+        } else {
+            currentUrl = target
+            addressText = target
         }
     }
 
-    BackHandler(enabled = fullscreenView != null || showBookmarksOverlay || canGoBack) {
+    LaunchedEffect(isVisible) {
+        if (!isVisible) {
+            if (fullscreenView != null) {
+                fullscreenCallback?.onCustomViewHidden()
+                fullscreenView = null
+                fullscreenCallback = null
+            }
+            PlatformCookieManager.flush()
+            webViewRef?.onPause()
+        } else {
+            webViewRef?.onResume()
+        }
+    }
+
+    BackHandler(enabled = isVisible && (fullscreenView != null || showBookmarksOverlay || canGoBack)) {
         when {
             fullscreenView != null -> {
                 fullscreenCallback?.onCustomViewHidden()
@@ -579,6 +604,9 @@ fun BrowserScreen(
                             webViewRef = this
                             loadUrl(currentUrl)
                         }
+                    },
+                    update = { wv ->
+                        wv.visibility = if (isVisible) View.VISIBLE else View.INVISIBLE
                     },
                 )
 

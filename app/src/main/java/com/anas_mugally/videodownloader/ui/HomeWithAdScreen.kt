@@ -11,6 +11,7 @@ import androidx.compose.ui.unit.dp
 import com.anas_mugally.videodownloader.data.EngineState
 import com.anas_mugally.videodownloader.data.LoginPlatform
 import com.anas_mugally.videodownloader.data.MyAppAd
+import com.anas_mugally.videodownloader.domain.AudioOutputFormat
 import com.anas_mugally.videodownloader.domain.DownloadKind
 import com.anas_mugally.videodownloader.domain.QuickQualityPreset
 
@@ -41,6 +42,10 @@ fun HomeWithAdScreen(
     onAudioTrackSelected: (String) -> Unit,
     onSubtitleSelected: (String) -> Unit,
     onSubtitleDownload: () -> Unit,
+    onAudioOutputFormatSelected: (AudioOutputFormat) -> Unit,
+    onTrimEnabledChanged: (Boolean) -> Unit,
+    onTrimRangeChanged: (Long, Long) -> Unit,
+    onSaveToVaultChanged: (Boolean) -> Unit,
     onDownload: () -> Unit,
     onAdClick: (MyAppAd) -> Unit,
 ) {
@@ -80,6 +85,10 @@ fun HomeWithAdScreen(
             onAudioTrackSelected = onAudioTrackSelected,
             onSubtitleSelected = onSubtitleSelected,
             onSubtitleDownload = onSubtitleDownload,
+            onAudioOutputFormatSelected = onAudioOutputFormatSelected,
+            onTrimEnabledChanged = onTrimEnabledChanged,
+            onTrimRangeChanged = onTrimRangeChanged,
+            onSaveToVaultChanged = onSaveToVaultChanged,
             onDownload = onDownload,
         )
 

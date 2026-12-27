@@ -16,6 +16,7 @@ import com.anas_mugally.videodownloader.data.LoginPlatform
 import com.anas_mugally.videodownloader.data.MyAppAd
 import com.anas_mugally.videodownloader.data.PlatformCookieManager
 import com.anas_mugally.videodownloader.domain.AppSettings
+import com.anas_mugally.videodownloader.domain.AudioOutputFormat
 import com.anas_mugally.videodownloader.domain.DownloadKind
 import com.anas_mugally.videodownloader.domain.DownloadStatus
 import com.anas_mugally.videodownloader.domain.DownloadTask
@@ -29,6 +30,10 @@ import com.anas_mugally.videodownloader.domain.QuickQualityPreset
 import com.anas_mugally.videodownloader.domain.ThemeMode
 import com.anas_mugally.videodownloader.domain.UrlTools
 import com.anas_mugally.videodownloader.download.DownloadController
+import com.anas_mugally.videodownloader.vault.PinVerifyResult
+import com.anas_mugally.videodownloader.vault.VaultItem
+import com.anas_mugally.videodownloader.vault.VaultPinCodec
+import java.io.File
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -61,8 +66,15 @@ data class MainUiState(
     val selectedAudioTrackId: String? = null,
     val selectedSubtitleId: String? = null,
     val selectedQuickPresetId: String = QuickQualityPreset.P720.formatId,
+    val selectedAudioOutputFormat: AudioOutputFormat = AudioOutputFormat.M4A,
+    val trimEnabled: Boolean = false,
+    val trimStartSeconds: Long = 0L,
+    val trimEndSeconds: Long = 0L,
+    val saveToVault: Boolean = false,
+    val vaultUnlocked: Boolean = false,
     val loginRequiredPlatform: LoginPlatform? = null,
     val browserInitialUrl: String? = null,
+    val browserNavigationSequence: Long = 0L,
     val pendingRetryUrlAfterLogin: String? = null,
     val signedInPlatforms: Set<LoginPlatform> = emptySet(),
     val error: String? = null,
@@ -82,6 +94,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val repository = app.repository
     private val api = app.api
     private val adsRepository = app.adsRepository
+    private val vaultManager = app.vaultManager
     private val _state = MutableStateFlow(MainUiState())
     private val _events = MutableSharedFlow<UiEvent>(extraBufferCapacity = 8)
     private var analysisJob: Job? = null
@@ -91,6 +104,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val state = _state.asStateFlow()
     val events = _events.asSharedFlow()
     val currentAd = adsRepository.currentAd
+    val vaultItems = vaultManager.items
+    val vaultPinConfigured = vaultManager.pinConfigured
     val settings = repository.settings.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000),
@@ -105,6 +120,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     init {
         refreshSignedInPlatforms()
+        viewModelScope.launch {
+            val savedSettings = repository.settings.first()
+            _state.value = _state.value.copy(
+                selectedAudioOutputFormat = savedSettings.defaultAudioFormat,
+            )
+        }
     }
 
     fun setUrl(value: String) {
@@ -125,6 +146,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             selectedAudioFormatId = null,
             selectedAudioTrackId = null,
             selectedSubtitleId = null,
+            trimEnabled = false,
+            trimStartSeconds = 0L,
+            trimEndSeconds = 0L,
             loginRequiredPlatform = null,
             error = null,
         )
@@ -150,6 +174,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     selectedPlaylistUrls = emptySet(),
                     detectedLinks = links,
                     selectedBatchUrls = links.toSet(),
+                    trimEnabled = false,
+                    trimStartSeconds = 0L,
+                    trimEndSeconds = 0L,
                     loginRequiredPlatform = null,
                     error = null,
                 )
@@ -165,6 +192,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     selectedPlaylistUrls = emptySet(),
                     detectedLinks = emptyList(),
                     selectedBatchUrls = emptySet(),
+                    trimEnabled = false,
+                    trimStartSeconds = 0L,
+                    trimEndSeconds = 0L,
                     loginRequiredPlatform = null,
                     error = null,
                 )
@@ -186,6 +216,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     selectedPlaylistUrls = emptySet(),
                     detectedLinks = emptyList(),
                     selectedBatchUrls = emptySet(),
+                    trimEnabled = false,
+                    trimStartSeconds = 0L,
+                    trimEndSeconds = 0L,
                     loginRequiredPlatform = null,
                     error = if (autoAnalyzeSingle) app.getString(R.string.invalid_url) else null,
                 )
@@ -384,6 +417,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     selectedAudioFormatId = audio?.formatId,
                     selectedAudioTrackId = preferredTrack?.id,
                     selectedSubtitleId = media.subtitles.firstOrNull()?.id,
+                    selectedAudioOutputFormat = settings.value.defaultAudioFormat,
+                    trimEnabled = false,
+                    trimStartSeconds = 0L,
+                    trimEndSeconds = media.durationSeconds ?: 0L,
                     loginRequiredPlatform = null,
                 )
                 runCatching { adsRepository.loadNextAd() }
@@ -423,6 +460,44 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         )
     }
 
+    fun setAudioOutputFormat(format: AudioOutputFormat) {
+        _state.value = _state.value.copy(selectedAudioOutputFormat = format)
+    }
+
+    fun setTrimEnabled(enabled: Boolean) {
+        val current = _state.value
+        val duration = current.media?.durationSeconds ?: 0L
+        if (!enabled || duration < 2L) {
+            _state.value = current.copy(trimEnabled = false)
+            return
+        }
+        val safeStart = current.trimStartSeconds.coerceIn(0L, duration - 1L)
+        val safeEnd = current.trimEndSeconds
+            .takeIf { it > safeStart && it <= duration }
+            ?: duration
+        _state.value = current.copy(
+            trimEnabled = true,
+            trimStartSeconds = safeStart,
+            trimEndSeconds = safeEnd,
+        )
+    }
+
+    fun setTrimRange(startSeconds: Long, endSeconds: Long) {
+        val current = _state.value
+        val duration = current.media?.durationSeconds ?: return
+        if (duration < 2L) return
+        val clampedStart = startSeconds.coerceIn(0L, duration - 1L)
+        val clampedEnd = endSeconds.coerceIn(clampedStart + 1L, duration)
+        _state.value = current.copy(
+            trimStartSeconds = clampedStart,
+            trimEndSeconds = clampedEnd,
+        )
+    }
+
+    fun setSaveToVault(enabled: Boolean) {
+        _state.value = _state.value.copy(saveToVault = enabled)
+    }
+
     fun selectFormat(formatId: String) {
         _state.value = when (_state.value.selectedKind) {
             DownloadKind.VIDEO -> _state.value.copy(selectedVideoFormatId = formatId)
@@ -439,13 +514,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun openBrowserForLogin(platform: LoginPlatform, pendingVideoUrl: String? = null) {
         _state.value = _state.value.copy(
             browserInitialUrl = platform.loginUrl,
+            browserNavigationSequence = _state.value.browserNavigationSequence + 1L,
             pendingRetryUrlAfterLogin = pendingVideoUrl?.takeIf(String::isNotBlank),
         )
     }
 
     fun openBrowserUrl(url: String, pendingVideoUrl: String? = null) {
+        val target = url.takeIf(String::isNotBlank)
         _state.value = _state.value.copy(
-            browserInitialUrl = url.takeIf(String::isNotBlank),
+            browserInitialUrl = target,
+            browserNavigationSequence = if (target != null) {
+                _state.value.browserNavigationSequence + 1L
+            } else {
+                _state.value.browserNavigationSequence
+            },
             pendingRetryUrlAfterLogin = pendingVideoUrl?.takeIf(String::isNotBlank),
         )
     }
@@ -563,6 +645,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 ?.takeIf { it.kind == DownloadKind.VIDEO }
                 ?: QuickQualityPreset.P720
         }
+        val audioFormat = if (preset.kind == DownloadKind.AUDIO) {
+            current.selectedAudioOutputFormat
+        } else {
+            AudioOutputFormat.M4A
+        }
+        val formatLabel = if (
+            preset.kind == DownloadKind.AUDIO &&
+            audioFormat == AudioOutputFormat.MP3 &&
+            !preset.defaultLabel.contains("MP3", ignoreCase = true)
+        ) {
+            "${preset.defaultLabel} · MP3"
+        } else {
+            preset.defaultLabel
+        }
+        val saveToVault = current.saveToVault
         viewModelScope.launch {
             val createdTasks = enqueueMutex.withLock {
                 val existingTasks = repository.tasks.first()
@@ -574,7 +671,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         (existing.isActive || existing.status == DownloadStatus.PAUSED) &&
                             existing.sourceUrl == entry.url &&
                             existing.formatId == preset.formatId &&
-                            existing.kind == preset.kind
+                            existing.kind == preset.kind &&
+                            existing.audioOutputFormat == audioFormat &&
+                            existing.saveToVault == saveToVault &&
+                            existing.trimStartMs == null &&
+                            existing.trimEndMs == null
                     }
                     if (!duplicate) {
                         val task = DownloadTask(
@@ -584,11 +685,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             title = entry.title,
                             thumbnailUrl = entry.thumbnailUrl,
                             formatId = preset.formatId,
-                            formatLabel = preset.defaultLabel,
+                            formatLabel = formatLabel,
                             formatHasAudio = true,
                             kind = preset.kind,
                             fileNameMode = currentSettings.fileNameMode,
                             createdAt = now + idx,
+                            audioOutputFormat = audioFormat,
+                            saveToVault = saveToVault,
                         )
                         repository.upsertTask(task)
                         added += task
@@ -602,7 +705,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             AppTelemetry.logEvent(
                 "batch_download_enqueued",
-                mapOf("source" to source, "count" to createdTasks.size, "preset" to preset.defaultLabel),
+                mapOf(
+                    "source" to source,
+                    "count" to createdTasks.size,
+                    "preset" to preset.defaultLabel,
+                    "vault" to saveToVault.toString(),
+                ),
             )
             try {
                 DownloadController.enqueue(app, createdTasks.first().id)
@@ -635,6 +743,28 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val usesSelectableTrack = selectedTrackId != null &&
             (format.requiresMerge || current.selectedKind == DownloadKind.AUDIO)
         val storedFormatId = if (usesSelectableTrack) "$selectedId@@$selectedTrackId" else selectedId
+        val audioFormat = if (current.selectedKind == DownloadKind.AUDIO) {
+            current.selectedAudioOutputFormat
+        } else {
+            AudioOutputFormat.M4A
+        }
+        val fullDuration = media.durationSeconds ?: 0L
+        val applyTrim = current.trimEnabled &&
+            fullDuration >= 2L &&
+            current.trimEndSeconds > current.trimStartSeconds &&
+            !(current.trimStartSeconds == 0L && current.trimEndSeconds == fullDuration)
+        val trimStartMs = if (applyTrim) current.trimStartSeconds * 1_000L else null
+        val trimEndMs = if (applyTrim) current.trimEndSeconds * 1_000L else null
+        val saveToVault = current.saveToVault
+        val formatLabel = if (
+            current.selectedKind == DownloadKind.AUDIO &&
+            audioFormat == AudioOutputFormat.MP3 &&
+            !format.label.contains("MP3", ignoreCase = true)
+        ) {
+            "${format.label} · MP3"
+        } else {
+            format.label
+        }
 
         viewModelScope.launch {
             val task = enqueueMutex.withLock {
@@ -642,7 +772,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     (existing.isActive || existing.status == DownloadStatus.PAUSED) &&
                         existing.sourceUrl == media.sourceUrl &&
                         existing.formatId == storedFormatId &&
-                        existing.kind == current.selectedKind
+                        existing.kind == current.selectedKind &&
+                        existing.audioOutputFormat == audioFormat &&
+                        existing.trimStartMs == trimStartMs &&
+                        existing.trimEndMs == trimEndMs &&
+                        existing.saveToVault == saveToVault
                 }
                 if (duplicate) return@withLock null
 
@@ -654,12 +788,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     title = media.title,
                     thumbnailUrl = media.thumbnailUrl,
                     formatId = storedFormatId,
-                    formatLabel = format.label,
+                    formatLabel = formatLabel,
                     formatHasAudio = format.hasAudio,
                     audioTrackId = if (usesSelectableTrack) selectedTrackId else null,
                     audioTrackLabel = if (usesSelectableTrack) selectedTrack?.label else null,
                     kind = current.selectedKind,
                     fileNameMode = currentSettings.fileNameMode,
+                    audioOutputFormat = audioFormat,
+                    trimStartMs = trimStartMs,
+                    trimEndMs = trimEndMs,
+                    saveToVault = saveToVault,
                 ).also { repository.upsertTask(it) }
             }
             if (task == null) {
@@ -668,7 +806,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             AppTelemetry.logEvent(
                 "download_enqueued",
-                mapOf("kind" to task.kind.name.lowercase(), "format_label" to task.formatLabel, "mode" to "exact"),
+                mapOf(
+                    "kind" to task.kind.name.lowercase(),
+                    "format_label" to task.formatLabel,
+                    "mode" to "exact",
+                    "audio_format" to task.audioOutputFormat.name.lowercase(),
+                    "trimmed" to task.hasTrimRange.toString(),
+                    "vault" to task.saveToVault.toString(),
+                ),
             )
             try {
                 DownloadController.enqueue(app, task.id)
@@ -709,13 +854,32 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 ?.takeIf { it.kind == DownloadKind.VIDEO }
                 ?: QuickQualityPreset.P720
         }
+        val audioFormat = if (preset.kind == DownloadKind.AUDIO) {
+            current.selectedAudioOutputFormat
+        } else {
+            AudioOutputFormat.M4A
+        }
+        val formatLabel = if (
+            preset.kind == DownloadKind.AUDIO &&
+            audioFormat == AudioOutputFormat.MP3 &&
+            !preset.defaultLabel.contains("MP3", ignoreCase = true)
+        ) {
+            "${preset.defaultLabel} · MP3"
+        } else {
+            preset.defaultLabel
+        }
+        val saveToVault = current.saveToVault
         viewModelScope.launch {
             val task = enqueueMutex.withLock {
                 val duplicate = repository.tasks.first().any { existing ->
                     (existing.isActive || existing.status == DownloadStatus.PAUSED) &&
                         existing.sourceUrl == url &&
                         existing.formatId == preset.formatId &&
-                        existing.kind == preset.kind
+                        existing.kind == preset.kind &&
+                        existing.audioOutputFormat == audioFormat &&
+                        existing.saveToVault == saveToVault &&
+                        existing.trimStartMs == null &&
+                        existing.trimEndMs == null
                 }
                 if (duplicate) return@withLock null
 
@@ -727,10 +891,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     title = UrlTools.quickTitleFromUrl(url),
                     thumbnailUrl = null,
                     formatId = preset.formatId,
-                    formatLabel = preset.defaultLabel,
+                    formatLabel = formatLabel,
                     formatHasAudio = true,
                     kind = preset.kind,
                     fileNameMode = currentSettings.fileNameMode,
+                    audioOutputFormat = audioFormat,
+                    saveToVault = saveToVault,
                 ).also { repository.upsertTask(it) }
             }
             if (task == null) {
@@ -739,7 +905,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             AppTelemetry.logEvent(
                 "download_enqueued",
-                mapOf("kind" to task.kind.name.lowercase(), "format_label" to task.formatLabel, "mode" to "quick"),
+                mapOf(
+                    "kind" to task.kind.name.lowercase(),
+                    "format_label" to task.formatLabel,
+                    "mode" to "quick",
+                    "vault" to task.saveToVault.toString(),
+                ),
             )
             try {
                 DownloadController.enqueue(app, task.id)
@@ -783,6 +954,88 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun setThemeMode(mode: ThemeMode) = updateSettings { it.copy(themeMode = mode) }
     fun setOutputFolder(folder: String) = updateSettings { it.copy(outputFolder = folder) }
     fun setFileNameMode(mode: FileNameMode) = updateSettings { it.copy(fileNameMode = mode) }
+    fun setMaxConcurrentDownloads(count: Int) = updateSettings {
+        it.copy(
+            maxConcurrentDownloads = count.coerceIn(
+                AppSettings.MIN_CONCURRENT_DOWNLOADS,
+                AppSettings.MAX_CONCURRENT_DOWNLOADS,
+            ),
+        )
+    }
+
+    fun setMaxSpeedKbps(kbps: Int) = updateSettings { it.copy(maxSpeedKbps = kbps.coerceAtLeast(0)) }
+
+    fun setDefaultAudioFormat(format: AudioOutputFormat) {
+        _state.value = _state.value.copy(selectedAudioOutputFormat = format)
+        updateSettings { it.copy(defaultAudioFormat = format) }
+    }
+
+    fun setVaultBiometricEnabled(enabled: Boolean) = updateSettings {
+        it.copy(vaultBiometricEnabled = enabled)
+    }
+
+    fun setupVaultPin(pin: String): Boolean {
+        if (!VaultPinCodec.isValidPinFormat(pin)) return false
+        vaultManager.setPin(pin)
+        _state.value = _state.value.copy(vaultUnlocked = true)
+        viewModelScope.launch { _events.emit(UiEvent(R.string.vault_pin_saved)) }
+        return true
+    }
+
+    fun changeVaultPin(currentPin: String, newPin: String): PinVerifyResult {
+        val verify = vaultManager.verifyPin(currentPin)
+        if (verify is PinVerifyResult.Success) {
+            if (!VaultPinCodec.isValidPinFormat(newPin)) {
+                return PinVerifyResult.Invalid(0)
+            }
+            vaultManager.setPin(newPin)
+            viewModelScope.launch { _events.emit(UiEvent(R.string.vault_pin_saved)) }
+        }
+        return verify
+    }
+
+    fun unlockVaultWithPin(pin: String): PinVerifyResult {
+        val result = vaultManager.verifyPin(pin)
+        if (result is PinVerifyResult.Success) {
+            vaultManager.refresh()
+            _state.value = _state.value.copy(vaultUnlocked = true)
+        }
+        return result
+    }
+
+    fun unlockVaultBiometric() {
+        vaultManager.refresh()
+        _state.value = _state.value.copy(vaultUnlocked = true)
+    }
+
+    fun lockVault() {
+        _state.value = _state.value.copy(vaultUnlocked = false)
+    }
+
+    fun vaultFileFor(item: VaultItem): File = vaultManager.fileFor(item)
+
+    fun deleteVaultItem(itemId: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val deleted = vaultManager.deleteItem(itemId)
+            if (deleted) {
+                _events.emit(UiEvent(R.string.vault_item_deleted))
+            }
+        }
+    }
+
+    fun exportVaultItemToGallery(itemId: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val folder = settings.value.outputFolder
+            val exported = runCatching {
+                vaultManager.exportToGallery(app, itemId, folder)
+            }.getOrNull()
+            if (exported != null) {
+                _events.emit(UiEvent(R.string.vault_exported_to_gallery))
+            } else {
+                _events.emit(UiEvent(R.string.vault_export_failed))
+            }
+        }
+    }
 
     private fun updateSettings(transform: (AppSettings) -> AppSettings) {
         viewModelScope.launch { repository.updateSettings(transform) }
