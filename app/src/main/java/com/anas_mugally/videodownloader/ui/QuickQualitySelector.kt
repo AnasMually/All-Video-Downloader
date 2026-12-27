@@ -68,12 +68,7 @@ fun QuickQualitySelector(
         SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
             SegmentedButton(
                 selected = selectedKind == DownloadKind.VIDEO,
-                onClick = {
-                    onKindSelected(DownloadKind.VIDEO)
-                    if (selectedPresetId == QuickQualityPreset.AUDIO_BEST.formatId) {
-                        onPresetSelected(QuickQualityPreset.P720)
-                    }
-                },
+                onClick = { onKindSelected(DownloadKind.VIDEO) },
                 shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
                 icon = { Icon(painterResource(R.drawable.ic_movie), contentDescription = null) },
             ) {

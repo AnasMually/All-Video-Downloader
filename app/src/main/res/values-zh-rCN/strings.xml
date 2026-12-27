@@ -240,4 +240,9 @@
     <string name="vault_unlock">解锁</string>
     <string name="vault_unlock_biometric">使用生物识别解锁</string>
     <string name="vault_use_pin">使用 PIN</string>
+
+    <string name="download_other_quality">其他画质</string>
+    <string name="open_original_link">打开原链接</string>
+    <string name="copy_link">复制链接</string>
+    <string name="link_copied">链接已复制。</string>
 </resources>

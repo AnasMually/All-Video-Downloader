@@ -66,6 +66,7 @@ data class MainUiState(
     val selectedAudioTrackId: String? = null,
     val selectedSubtitleId: String? = null,
     val selectedQuickPresetId: String = QuickQualityPreset.P720.formatId,
+    val preferredVideoTargetHeight: Int? = AppSettings.DEFAULT_VIDEO_TARGET_HEIGHT,
     val selectedAudioOutputFormat: AudioOutputFormat = AudioOutputFormat.M4A,
     val trimEnabled: Boolean = false,
     val trimStartSeconds: Long = 0L,
@@ -99,6 +100,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _events = MutableSharedFlow<UiEvent>(extraBufferCapacity = 8)
     private var analysisJob: Job? = null
     private var dismissedClipboardKey: String? = null
+    private var userTouchedQualityInSession = false
     private val enqueueMutex = Mutex()
 
     val state = _state.asStateFlow()
@@ -122,9 +124,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         refreshSignedInPlatforms()
         viewModelScope.launch {
             val savedSettings = repository.settings.first()
-            _state.value = _state.value.copy(
-                selectedAudioOutputFormat = savedSettings.defaultAudioFormat,
-            )
+            if (!userTouchedQualityInSession) {
+                _state.value = _state.value.copy(
+                    selectedAudioOutputFormat = savedSettings.defaultAudioFormat,
+                    selectedKind = savedSettings.lastSelectedKind,
+                    selectedQuickPresetId = savedSettings.lastQuickPresetId,
+                    preferredVideoTargetHeight = savedSettings.lastVideoTargetHeight,
+                )
+            }
         }
     }
 
@@ -394,14 +401,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     mapOf("platform" to media.extractor.ifBlank { UrlTools.hostLabel(url) }, "format_count" to media.formats.size),
                 )
                 val current = _state.value
-                val selectedPreset = QuickQualityMatcher.presetFromFormatId(current.selectedQuickPresetId)
-                val targetHeight = selectedPreset?.takeIf { it.kind == DownloadKind.VIDEO }?.targetHeight
-                val video = QuickQualityMatcher.match(media.formats, DownloadKind.VIDEO, targetHeight)
+                val savedSettings = if (!userTouchedQualityInSession) {
+                    repository.settings.first()
+                } else {
+                    null
+                }
+                val desiredKind = savedSettings?.lastSelectedKind ?: current.selectedKind
+                val desiredQuickPresetId = savedSettings?.lastQuickPresetId ?: current.selectedQuickPresetId
+                val desiredTargetHeight = if (savedSettings != null) {
+                    savedSettings.lastVideoTargetHeight
+                } else {
+                    current.preferredVideoTargetHeight
+                }
+                val desiredAudioOutput = savedSettings?.defaultAudioFormat ?: settings.value.defaultAudioFormat
+                val video = QuickQualityMatcher.match(media.formats, DownloadKind.VIDEO, desiredTargetHeight)
                     ?: media.formats.firstOrNull(MediaFormat::hasVideo)
                 val audio = QuickQualityMatcher.match(media.formats, DownloadKind.AUDIO, null)
                     ?: media.formats.firstOrNull(MediaFormat::hasAudio)
                 val resolvedKind = when {
-                    current.selectedKind == DownloadKind.AUDIO && audio != null -> DownloadKind.AUDIO
+                    desiredKind == DownloadKind.AUDIO && audio != null -> DownloadKind.AUDIO
                     video != null -> DownloadKind.VIDEO
                     else -> DownloadKind.AUDIO
                 }
@@ -413,11 +431,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     analyzing = false,
                     media = media,
                     selectedKind = resolvedKind,
+                    selectedQuickPresetId = desiredQuickPresetId,
+                    preferredVideoTargetHeight = desiredTargetHeight,
                     selectedVideoFormatId = video?.formatId,
                     selectedAudioFormatId = audio?.formatId,
                     selectedAudioTrackId = preferredTrack?.id,
                     selectedSubtitleId = media.subtitles.firstOrNull()?.id,
-                    selectedAudioOutputFormat = settings.value.defaultAudioFormat,
+                    selectedAudioOutputFormat = desiredAudioOutput,
                     trimEnabled = false,
                     trimStartSeconds = 0L,
                     trimEndSeconds = media.durationSeconds ?: 0L,
@@ -450,14 +470,54 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun selectKind(kind: DownloadKind) {
-        _state.value = _state.value.copy(selectedKind = kind)
+        userTouchedQualityInSession = true
+        val current = _state.value
+        val nextPresetId = when {
+            kind == DownloadKind.AUDIO -> QuickQualityPreset.AUDIO_BEST.formatId
+            current.selectedQuickPresetId == QuickQualityPreset.AUDIO_BEST.formatId ->
+                QuickQualityMatcher.videoPresetForTargetHeight(current.preferredVideoTargetHeight).formatId
+            else -> current.selectedQuickPresetId
+        }
+        _state.value = current.copy(
+            selectedKind = kind,
+            selectedQuickPresetId = nextPresetId,
+        )
+        updateSettings {
+            it.copy(
+                lastSelectedKind = kind,
+                lastQuickPresetId = nextPresetId,
+            )
+        }
     }
 
     fun selectQuickPreset(preset: QuickQualityPreset) {
-        _state.value = _state.value.copy(
-            selectedQuickPresetId = preset.formatId,
-            selectedKind = preset.kind,
-        )
+        userTouchedQualityInSession = true
+        val current = _state.value
+        if (preset.kind == DownloadKind.VIDEO) {
+            _state.value = current.copy(
+                selectedQuickPresetId = preset.formatId,
+                selectedKind = DownloadKind.VIDEO,
+                preferredVideoTargetHeight = preset.targetHeight,
+            )
+            updateSettings {
+                it.copy(
+                    lastSelectedKind = DownloadKind.VIDEO,
+                    lastQuickPresetId = preset.formatId,
+                    lastVideoTargetHeight = preset.targetHeight,
+                )
+            }
+        } else {
+            _state.value = current.copy(
+                selectedQuickPresetId = preset.formatId,
+                selectedKind = DownloadKind.AUDIO,
+            )
+            updateSettings {
+                it.copy(
+                    lastSelectedKind = DownloadKind.AUDIO,
+                    lastQuickPresetId = preset.formatId,
+                )
+            }
+        }
     }
 
     fun setAudioOutputFormat(format: AudioOutputFormat) {
@@ -499,10 +559,46 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun selectFormat(formatId: String) {
-        _state.value = when (_state.value.selectedKind) {
-            DownloadKind.VIDEO -> _state.value.copy(selectedVideoFormatId = formatId)
-            DownloadKind.AUDIO -> _state.value.copy(selectedAudioFormatId = formatId)
+        userTouchedQualityInSession = true
+        val current = _state.value
+        when (current.selectedKind) {
+            DownloadKind.VIDEO -> {
+                val chosen = current.media?.formats?.firstOrNull { it.formatId == formatId && it.hasVideo }
+                val targetHeight = chosen?.let { fmt ->
+                    QuickQualityMatcher.effectiveTier(fmt) ?: when {
+                        fmt.label.contains("HD", ignoreCase = true) -> 1080
+                        fmt.label.contains("SD", ignoreCase = true) -> 360
+                        else -> current.preferredVideoTargetHeight
+                    }
+                } ?: current.preferredVideoTargetHeight
+                val mappedPreset = QuickQualityMatcher.videoPresetForTargetHeight(targetHeight)
+                _state.value = current.copy(
+                    selectedVideoFormatId = formatId,
+                    preferredVideoTargetHeight = targetHeight,
+                    selectedQuickPresetId = mappedPreset.formatId,
+                )
+                updateSettings {
+                    it.copy(
+                        lastSelectedKind = DownloadKind.VIDEO,
+                        lastVideoTargetHeight = targetHeight,
+                        lastQuickPresetId = mappedPreset.formatId,
+                    )
+                }
+            }
+            DownloadKind.AUDIO -> {
+                _state.value = current.copy(selectedAudioFormatId = formatId)
+                updateSettings {
+                    it.copy(
+                        lastSelectedKind = DownloadKind.AUDIO,
+                        lastQuickPresetId = QuickQualityPreset.AUDIO_BEST.formatId,
+                    )
+                }
+            }
         }
+    }
+
+    fun notifyLinkCopied() {
+        viewModelScope.launch { _events.emit(UiEvent(R.string.link_copied)) }
     }
 
     fun selectAudioTrack(trackId: String) {

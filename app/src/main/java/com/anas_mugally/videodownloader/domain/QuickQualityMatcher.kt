@@ -26,6 +26,15 @@ object QuickQualityMatcher {
     fun presetFromFormatId(formatId: String): QuickQualityPreset? =
         QuickQualityPreset.entries.firstOrNull { it.formatId == formatId }
 
+    fun videoPresetForTargetHeight(targetHeight: Int?): QuickQualityPreset = when {
+        targetHeight == null || targetHeight <= 0 -> QuickQualityPreset.BEST
+        targetHeight >= 1440 -> QuickQualityPreset.BEST
+        targetHeight >= 900 -> QuickQualityPreset.P1080
+        targetHeight >= 600 -> QuickQualityPreset.P720
+        targetHeight >= 420 -> QuickQualityPreset.P480
+        else -> QuickQualityPreset.P360
+    }
+
     fun effectiveTier(format: MediaFormat): Int? {
         val label = format.label.trim()
         when {

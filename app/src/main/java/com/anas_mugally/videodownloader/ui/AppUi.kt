@@ -222,6 +222,23 @@ fun AllVideoDownloaderApp(
         }
     }
 
+    val openSourceInBrowser: (String) -> Unit = { url ->
+        viewModel.openBrowserUrl(url, null)
+        browserMounted = true
+        destination = AppDestination.BROWSER
+    }
+
+    val redownloadOtherQuality: (String) -> Unit = { url ->
+        viewModel.consumeTextOrLinks(url, autoAnalyzeSingle = true)
+        destination = AppDestination.HOME
+    }
+
+    val copySourceUrl: (String) -> Unit = { url ->
+        val clipboard = context.getSystemService(android.content.ClipboardManager::class.java)
+        clipboard?.setPrimaryClip(ClipData.newPlainText("url", url))
+        viewModel.notifyLinkCopied()
+    }
+
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         topBar = {
@@ -351,6 +368,9 @@ fun AllVideoDownloaderApp(
                             },
                             onShare = { task -> shareDownloadedMedia(context, task) },
                             onOpenVault = { destination = AppDestination.VAULT },
+                            onRedownloadOtherQuality = redownloadOtherQuality,
+                            onOpenSourceUrl = openSourceInBrowser,
+                            onCopySourceUrl = copySourceUrl,
                         )
 
                         AppDestination.VAULT -> VaultScreen(
@@ -366,6 +386,9 @@ fun AllVideoDownloaderApp(
                             onFileFor = viewModel::vaultFileFor,
                             onExportToGallery = viewModel::exportVaultItemToGallery,
                             onDeleteItem = viewModel::deleteVaultItem,
+                            onRedownloadOtherQuality = redownloadOtherQuality,
+                            onOpenSourceUrl = openSourceInBrowser,
+                            onCopySourceUrl = copySourceUrl,
                         )
 
                         AppDestination.SETTINGS -> SettingsScreen(

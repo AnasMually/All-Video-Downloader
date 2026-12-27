@@ -53,11 +53,15 @@ data class AppSettings(
     val maxSpeedKbps: Int = 0,
     val defaultAudioFormat: AudioOutputFormat = AudioOutputFormat.M4A,
     val vaultBiometricEnabled: Boolean = true,
+    val lastSelectedKind: DownloadKind = DownloadKind.VIDEO,
+    val lastQuickPresetId: String = QuickQualityPreset.P720.formatId,
+    val lastVideoTargetHeight: Int? = DEFAULT_VIDEO_TARGET_HEIGHT,
 ) {
     companion object {
         const val DEFAULT_OUTPUT_FOLDER = "All Video Downloader"
         const val DEFAULT_CONCURRENT_DOWNLOADS = 2
         const val MIN_CONCURRENT_DOWNLOADS = 1
         const val MAX_CONCURRENT_DOWNLOADS = 3
+        const val DEFAULT_VIDEO_TARGET_HEIGHT = 720
     }
 }

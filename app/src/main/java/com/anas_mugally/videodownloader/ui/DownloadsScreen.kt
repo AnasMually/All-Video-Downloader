@@ -1,6 +1,7 @@
 package com.anas_mugally.videodownloader.ui
 
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -31,6 +32,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -77,6 +79,9 @@ fun DownloadsScreen(
     onPlay: (DownloadTask) -> Unit,
     onShare: (DownloadTask) -> Unit,
     onOpenVault: () -> Unit,
+    onRedownloadOtherQuality: (String) -> Unit,
+    onOpenSourceUrl: (String) -> Unit,
+    onCopySourceUrl: (String) -> Unit,
 ) {
     var searchQuery by remember { mutableStateOf("") }
     var selectedFilter by remember { mutableStateOf(DownloadFilter.ALL) }
@@ -102,7 +107,8 @@ fun DownloadsScreen(
             }
             val matchesQuery = q.isEmpty() ||
                 task.title.contains(q, ignoreCase = true) ||
-                task.formatLabel.contains(q, ignoreCase = true)
+                task.formatLabel.contains(q, ignoreCase = true) ||
+                task.sourceUrl.contains(q, ignoreCase = true)
             matchesFilter && matchesQuery
         }
     }
@@ -244,7 +250,61 @@ fun DownloadsScreen(
                 onPlay = { onPlay(task) },
                 onShare = { onShare(task) },
                 onOpenVault = onOpenVault,
+                onRedownloadOtherQuality = onRedownloadOtherQuality,
+                onOpenSourceUrl = onOpenSourceUrl,
+                onCopySourceUrl = onCopySourceUrl,
             )
+        }
+    }
+}
+
+@Composable
+internal fun SavedSourceLinkRow(
+    sourceUrl: String,
+    onOpen: () -> Unit,
+    onCopy: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(onClick = onOpen),
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.6f),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 10.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                painter = painterResource(R.drawable.ic_link),
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(16.dp),
+            )
+            Spacer(Modifier.width(8.dp))
+            Text(
+                text = sourceUrl,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.weight(1f),
+            )
+            IconButton(
+                onClick = onCopy,
+                modifier = Modifier.size(32.dp),
+            ) {
+                Icon(
+                    painter = painterResource(R.drawable.ic_content_paste),
+                    contentDescription = stringResource(R.string.copy_link),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(16.dp),
+                )
+            }
         }
     }
 }
@@ -262,6 +322,9 @@ private fun DownloadTaskCard(
     onPlay: () -> Unit,
     onShare: () -> Unit,
     onOpenVault: () -> Unit,
+    onRedownloadOtherQuality: (String) -> Unit,
+    onOpenSourceUrl: (String) -> Unit,
+    onCopySourceUrl: (String) -> Unit,
 ) {
     Card(
         modifier = modifier.fillMaxWidth(),
@@ -354,6 +417,14 @@ private fun DownloadTaskCard(
                 AssistChip(
                     onClick = {},
                     label = { Text(statusText(task.status)) },
+                )
+            }
+
+            if (task.sourceUrl.isNotBlank()) {
+                SavedSourceLinkRow(
+                    sourceUrl = task.sourceUrl,
+                    onOpen = { onOpenSourceUrl(task.sourceUrl) },
+                    onCopy = { onCopySourceUrl(task.sourceUrl) },
                 )
             }
 
@@ -475,6 +546,26 @@ private fun DownloadTaskCard(
                             Spacer(Modifier.width(6.dp))
                             Text(stringResource(R.string.delete))
                         }
+                    }
+                }
+                if (task.sourceUrl.isNotBlank() && !task.isActive) {
+                    OutlinedButton(onClick = { onRedownloadOtherQuality(task.sourceUrl) }) {
+                        Icon(
+                            painterResource(R.drawable.ic_download),
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(stringResource(R.string.download_other_quality))
+                    }
+                    TextButton(onClick = { onOpenSourceUrl(task.sourceUrl) }) {
+                        Icon(
+                            painterResource(R.drawable.ic_link),
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(stringResource(R.string.open_original_link))
                     }
                 }
             }

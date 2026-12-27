@@ -61,14 +61,17 @@ class PrivateVaultManagerTest {
                 kind = DownloadKind.VIDEO,
                 formatLabel = "1080p",
                 mimeType = "video/mp4",
+                sourceUrl = "https://example.com/watch?v=123",
             )
             assertTrue(vault.fileFor(imported).isFile)
             assertEquals(1, vault.items.value.size)
+            assertEquals("https://example.com/watch?v=123", imported.sourceUrl)
 
-            // Re-opening manager restores persisted index.
+            // Re-opening manager restores persisted index including sourceUrl.
             val reloaded = PrivateVaultManager(vaultDir) { 6_000L }
             assertEquals(1, reloaded.items.value.size)
             assertEquals("Secret Clip", reloaded.items.value.first().title)
+            assertEquals("https://example.com/watch?v=123", reloaded.items.value.first().sourceUrl)
 
             // Deleting item removes both index entry and underlying file.
             assertTrue(reloaded.deleteItem(imported.id))
@@ -83,5 +86,15 @@ class PrivateVaultManagerTest {
         } finally {
             root.deleteRecursively()
         }
+    }
+
+    @Test
+    fun legacyVaultIndexDefaultsSourceUrlToNull() {
+        val legacyJson = """
+            [{"id":"v1","title":"Old Clip","fileName":"vault-v1.mp4","mimeType":"video/mp4","kind":"VIDEO","formatLabel":"720p","sizeBytes":1024,"createdAt":100}]
+        """.trimIndent()
+        val decoded = VaultIndexCodec.decode(legacyJson)
+        assertEquals(1, decoded.size)
+        assertEquals(null, decoded.first().sourceUrl)
     }
 }

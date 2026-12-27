@@ -240,4 +240,9 @@
     <string name="vault_unlock">Déverrouiller</string>
     <string name="vault_unlock_biometric">Déverrouiller par biométrie</string>
     <string name="vault_use_pin">Utiliser le PIN</string>
+
+    <string name="download_other_quality">Autre qualité</string>
+    <string name="open_original_link">Ouvrir la source</string>
+    <string name="copy_link">Copier le lien</string>
+    <string name="link_copied">Lien copié.</string>
 </resources>

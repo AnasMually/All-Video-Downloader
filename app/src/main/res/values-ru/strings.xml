@@ -240,4 +240,9 @@
     <string name="vault_unlock">Открыть</string>
     <string name="vault_unlock_biometric">Открыть биометрией</string>
     <string name="vault_use_pin">Ввести PIN</string>
+
+    <string name="download_other_quality">Другое качество</string>
+    <string name="open_original_link">Источник</string>
+    <string name="copy_link">Копировать ссылку</string>
+    <string name="link_copied">Ссылка скопирована.</string>
 </resources>

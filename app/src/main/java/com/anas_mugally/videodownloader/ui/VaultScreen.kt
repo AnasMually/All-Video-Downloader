@@ -89,6 +89,9 @@ fun VaultScreen(
     onFileFor: (VaultItem) -> File,
     onExportToGallery: (String) -> Unit,
     onDeleteItem: (String) -> Unit,
+    onRedownloadOtherQuality: (String) -> Unit,
+    onOpenSourceUrl: (String) -> Unit,
+    onCopySourceUrl: (String) -> Unit,
 ) {
     val context = LocalContext.current
     val activity = remember(context) { context.findFragmentActivity() }
@@ -307,6 +310,13 @@ fun VaultScreen(
                                         )
                                     }
                                 }
+                                item.sourceUrl?.takeIf(String::isNotBlank)?.let { url ->
+                                    SavedSourceLinkRow(
+                                        sourceUrl = url,
+                                        onOpen = { onOpenSourceUrl(url) },
+                                        onCopy = { onCopySourceUrl(url) },
+                                    )
+                                }
                                 FlowRow(
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                     verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -320,6 +330,17 @@ fun VaultScreen(
                                         Icon(painterResource(R.drawable.ic_folder), contentDescription = null)
                                         Spacer(Modifier.width(6.dp))
                                         Text(stringResource(R.string.vault_export_gallery))
+                                    }
+                                    item.sourceUrl?.takeIf(String::isNotBlank)?.let { url ->
+                                        OutlinedButton(onClick = { onRedownloadOtherQuality(url) }) {
+                                            Icon(
+                                                painterResource(R.drawable.ic_download),
+                                                contentDescription = null,
+                                                modifier = Modifier.size(18.dp),
+                                            )
+                                            Spacer(Modifier.width(6.dp))
+                                            Text(stringResource(R.string.download_other_quality))
+                                        }
                                     }
                                     TextButton(onClick = { deletingItem = item }) {
                                         Icon(painterResource(R.drawable.ic_delete), contentDescription = null)

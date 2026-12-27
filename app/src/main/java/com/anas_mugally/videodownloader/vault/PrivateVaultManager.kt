@@ -25,6 +25,7 @@ data class VaultItem(
     val formatLabel: String,
     val sizeBytes: Long,
     val createdAt: Long = System.currentTimeMillis(),
+    val sourceUrl: String? = null,
 )
 
 sealed interface PinVerifyResult {
@@ -65,17 +66,17 @@ object VaultIndexCodec {
     fun encode(items: List<VaultItem>): String {
         val array = JSONArray()
         items.forEach { item ->
-            array.put(
-                JSONObject()
-                    .put("id", item.id)
-                    .put("title", item.title)
-                    .put("fileName", item.fileName)
-                    .put("mimeType", item.mimeType)
-                    .put("kind", item.kind.name)
-                    .put("formatLabel", item.formatLabel)
-                    .put("sizeBytes", item.sizeBytes)
-                    .put("createdAt", item.createdAt),
-            )
+            val obj = JSONObject()
+                .put("id", item.id)
+                .put("title", item.title)
+                .put("fileName", item.fileName)
+                .put("mimeType", item.mimeType)
+                .put("kind", item.kind.name)
+                .put("formatLabel", item.formatLabel)
+                .put("sizeBytes", item.sizeBytes)
+                .put("createdAt", item.createdAt)
+            item.sourceUrl?.takeIf(String::isNotBlank)?.let { obj.put("sourceUrl", it) }
+            array.put(obj)
         }
         return array.toString()
     }
@@ -101,6 +102,7 @@ object VaultIndexCodec {
                             formatLabel = obj.optString("formatLabel", ""),
                             sizeBytes = obj.optLong("sizeBytes", 0L).coerceAtLeast(0L),
                             createdAt = obj.optLong("createdAt", System.currentTimeMillis()),
+                            sourceUrl = obj.optString("sourceUrl").takeIf(String::isNotBlank),
                         ),
                     )
                 }
@@ -196,6 +198,7 @@ class PrivateVaultManager(
         kind: DownloadKind,
         formatLabel: String,
         mimeType: String,
+        sourceUrl: String? = null,
     ): VaultItem {
         require(source.isFile && source.length() > 0L) { "Vault import source is empty" }
         val ext = source.extension.lowercase().filter(Char::isLetterOrDigit)
@@ -218,6 +221,7 @@ class PrivateVaultManager(
                 formatLabel = formatLabel,
                 sizeBytes = destination.length(),
                 createdAt = clockMs(),
+                sourceUrl = sourceUrl?.trim()?.takeIf(String::isNotBlank),
             )
             val updated = listOf(item) + loadAndPruneItemsLocked().filterNot { it.id == id }
             saveItemsLocked(updated)

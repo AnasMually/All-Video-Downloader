@@ -240,4 +240,9 @@
     <string name="vault_unlock">Buka</string>
     <string name="vault_unlock_biometric">Buka dengan biometrik</string>
     <string name="vault_use_pin">Gunakan PIN</string>
+
+    <string name="download_other_quality">Kualitas lain</string>
+    <string name="open_original_link">Buka sumber</string>
+    <string name="copy_link">Salin tautan</string>
+    <string name="link_copied">Tautan disalin.</string>
 </resources>

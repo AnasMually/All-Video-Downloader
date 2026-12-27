@@ -240,4 +240,9 @@
     <string name="vault_unlock">আনলক</string>
     <string name="vault_unlock_biometric">বায়োমেট্রিক দিয়ে আনলক</string>
     <string name="vault_use_pin">PIN ব্যবহার করুন</string>
+
+    <string name="download_other_quality">অন্য কোয়ালিটি</string>
+    <string name="open_original_link">মূল লিংক</string>
+    <string name="copy_link">লিংক কপি</string>
+    <string name="link_copied">লিংক কপি হয়েছে।</string>
 </resources>

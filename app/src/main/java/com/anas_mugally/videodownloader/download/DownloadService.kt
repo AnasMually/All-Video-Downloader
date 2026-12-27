@@ -375,6 +375,7 @@ class DownloadService : Service() {
                     kind = latestTask.kind,
                     formatLabel = latestTask.formatLabel,
                     mimeType = mimeType,
+                    sourceUrl = latestTask.sourceUrl,
                 )
                 if (requestedStops.containsKey(taskId)) {
                     vaultManager.deleteItem(vaultItem.id)

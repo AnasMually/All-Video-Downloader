@@ -80,4 +80,16 @@ class QuickQualityMatcherTest {
         assertEquals("hd", QuickQualityMatcher.match(fbLegacy, DownloadKind.VIDEO, 1080)?.formatId)
         assertEquals("sd", QuickQualityMatcher.match(fbLegacy, DownloadKind.VIDEO, 360)?.formatId)
     }
+
+    @Test
+    fun mapsTargetHeightsToVideoPresets() {
+        assertEquals(QuickQualityPreset.BEST, QuickQualityMatcher.videoPresetForTargetHeight(null))
+        assertEquals(QuickQualityPreset.BEST, QuickQualityMatcher.videoPresetForTargetHeight(2160))
+        assertEquals(QuickQualityPreset.BEST, QuickQualityMatcher.videoPresetForTargetHeight(1440))
+        assertEquals(QuickQualityPreset.P1080, QuickQualityMatcher.videoPresetForTargetHeight(1080))
+        assertEquals(QuickQualityPreset.P720, QuickQualityMatcher.videoPresetForTargetHeight(720))
+        assertEquals(QuickQualityPreset.P480, QuickQualityMatcher.videoPresetForTargetHeight(480))
+        assertEquals(QuickQualityPreset.P360, QuickQualityMatcher.videoPresetForTargetHeight(360))
+        assertEquals(QuickQualityPreset.P360, QuickQualityMatcher.videoPresetForTargetHeight(240))
+    }
 }

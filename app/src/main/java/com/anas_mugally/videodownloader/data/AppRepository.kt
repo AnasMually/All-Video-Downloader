@@ -11,9 +11,12 @@ import androidx.datastore.preferences.preferencesDataStore
 import com.anas_mugally.videodownloader.domain.AppSettings
 import com.anas_mugally.videodownloader.domain.AudioOutputFormat
 import com.anas_mugally.videodownloader.domain.DownloadFormatTools
+import com.anas_mugally.videodownloader.domain.DownloadKind
 import com.anas_mugally.videodownloader.domain.DownloadStatus
 import com.anas_mugally.videodownloader.domain.DownloadTask
 import com.anas_mugally.videodownloader.domain.FileNameMode
+import com.anas_mugally.videodownloader.domain.QuickQualityMatcher
+import com.anas_mugally.videodownloader.domain.QuickQualityPreset
 import com.anas_mugally.videodownloader.domain.ThemeMode
 import java.io.IOException
 import kotlinx.coroutines.flow.Flow
@@ -40,6 +43,8 @@ class AppRepository(context: Context) {
     suspend fun updateSettings(transform: (AppSettings) -> AppSettings) {
         dataStore.edit { preferences ->
             val transformed = transform(decodeSettings(preferences))
+            val safePresetId = QuickQualityMatcher.presetFromFormatId(transformed.lastQuickPresetId)?.formatId
+                ?: QuickQualityPreset.P720.formatId
             val next = transformed.copy(
                 outputFolder = DownloadFormatTools.safeFolderName(
                     transformed.outputFolder,
@@ -49,6 +54,8 @@ class AppRepository(context: Context) {
                     AppSettings.MAX_CONCURRENT_DOWNLOADS,
                 ),
                 maxSpeedKbps = transformed.maxSpeedKbps.coerceAtLeast(0),
+                lastQuickPresetId = safePresetId,
+                lastVideoTargetHeight = transformed.lastVideoTargetHeight?.takeIf { it > 0 },
             )
             preferences[Keys.wifiOnly] = next.wifiOnly
             preferences[Keys.dynamicColor] = next.dynamicColor
@@ -59,6 +66,9 @@ class AppRepository(context: Context) {
             preferences[Keys.maxSpeedKbps] = next.maxSpeedKbps
             preferences[Keys.defaultAudioFormat] = next.defaultAudioFormat.name
             preferences[Keys.vaultBiometricEnabled] = next.vaultBiometricEnabled
+            preferences[Keys.lastSelectedKind] = next.lastSelectedKind.name
+            preferences[Keys.lastQuickPresetId] = next.lastQuickPresetId
+            preferences[Keys.lastVideoTargetHeight] = next.lastVideoTargetHeight ?: BEST_HEIGHT_SENTINEL
         }
     }
 
@@ -120,6 +130,17 @@ class AppRepository(context: Context) {
     }
 
     private fun decodeSettings(preferences: Preferences): AppSettings {
+        val rawPresetId = preferences[Keys.lastQuickPresetId]
+        val safePresetId = rawPresetId
+            ?.let(QuickQualityMatcher::presetFromFormatId)
+            ?.formatId
+            ?: QuickQualityPreset.P720.formatId
+        val storedHeight = preferences[Keys.lastVideoTargetHeight]
+        val decodedHeight = when {
+            storedHeight == null -> AppSettings.DEFAULT_VIDEO_TARGET_HEIGHT
+            storedHeight <= 0 -> null
+            else -> storedHeight
+        }
         return AppSettings(
             wifiOnly = preferences[Keys.wifiOnly] ?: false,
             dynamicColor = preferences[Keys.dynamicColor] ?: true,
@@ -133,6 +154,9 @@ class AppRepository(context: Context) {
             maxSpeedKbps = (preferences[Keys.maxSpeedKbps] ?: 0).coerceAtLeast(0),
             defaultAudioFormat = preferences.enumValue(Keys.defaultAudioFormat, AudioOutputFormat.M4A),
             vaultBiometricEnabled = preferences[Keys.vaultBiometricEnabled] ?: true,
+            lastSelectedKind = preferences.enumValue(Keys.lastSelectedKind, DownloadKind.VIDEO),
+            lastQuickPresetId = safePresetId,
+            lastVideoTargetHeight = decodedHeight,
         )
     }
 
@@ -155,10 +179,14 @@ class AppRepository(context: Context) {
         val maxSpeedKbps = intPreferencesKey("max_speed_kbps")
         val defaultAudioFormat = stringPreferencesKey("default_audio_format")
         val vaultBiometricEnabled = booleanPreferencesKey("vault_biometric_enabled")
+        val lastSelectedKind = stringPreferencesKey("last_selected_kind")
+        val lastQuickPresetId = stringPreferencesKey("last_quick_preset_id")
+        val lastVideoTargetHeight = intPreferencesKey("last_video_target_height")
         val tasks = stringPreferencesKey("download_tasks_v1")
     }
 
     private companion object {
-        const val MAX_HISTORY_ITEMS = 100
+        const val MAX_HISTORY_ITEMS = 500
+        const val BEST_HEIGHT_SENTINEL = -1
     }
 }
